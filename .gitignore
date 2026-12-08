@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+nexachat.db
+received_files/
+app_backup.py
+app_before_*.py
+index_backup.html
+index_before_*.html

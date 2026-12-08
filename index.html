@@ -1,0 +1,1058 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NexaChat</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #eef2f7;
+            color: #172033;
+        }
+
+        .app {
+            width: 100%;
+            max-width: 850px;
+            height: 100vh;
+            margin: auto;
+            background: white;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 0 20px rgba(0, 0, 0, 0.08);
+        }
+
+        header {
+            background: #263b80;
+            color: white;
+            padding: 16px 20px;
+        }
+
+        header h1 {
+            margin: 0;
+            font-size: 23px;
+        }
+
+        header p {
+            margin: 5px 0 0;
+            font-size: 13px;
+            opacity: 0.85;
+        }
+
+        #messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 18px;
+            background: #f5f7fb;
+        }
+
+        .message {
+            background: white;
+            border: 1px solid #e1e6ef;
+            border-radius: 12px;
+            padding: 12px;
+            margin-bottom: 12px;
+            overflow-wrap: anywhere;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.03);
+        }
+
+        .message-top {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 8px;
+        }
+
+        .sender {
+            font-weight: bold;
+            color: #263b80;
+        }
+
+        .message-time {
+            color: #778195;
+            font-size: 11px;
+            white-space: nowrap;
+        }
+
+        .message-text {
+            white-space: pre-wrap;
+            line-height: 1.45;
+        }
+
+        .edited {
+            color: #778195;
+            font-size: 11px;
+            margin-left: 5px;
+        }
+
+        .file-link {
+            color: #2457c5;
+            font-weight: bold;
+            text-decoration: none;
+        }
+
+        .file-link:hover {
+            text-decoration: underline;
+        }
+
+        .reply-preview {
+            background: #eef2fb;
+            border-left: 4px solid #526bc0;
+            border-radius: 6px;
+            padding: 8px 10px;
+            margin-bottom: 9px;
+            font-size: 13px;
+        }
+
+        .reply-preview strong {
+            display: block;
+            color: #263b80;
+            margin-bottom: 4px;
+        }
+
+        .reply-preview span {
+            color: #596579;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .reply-preview.deleted-reply {
+            color: #778195;
+            font-style: italic;
+        }
+
+        .actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 7px;
+            margin-top: 10px;
+        }
+
+        .actions button {
+            border: 0;
+            border-radius: 6px;
+            padding: 6px 10px;
+            cursor: pointer;
+            background: #e9eefb;
+            color: #263b80;
+            font-size: 12px;
+        }
+
+        .actions button:hover {
+            background: #d9e2fa;
+        }
+
+        .actions .delete-button {
+            background: #fff0f0;
+            color: #b42318;
+        }
+
+        .actions .delete-button:hover {
+            background: #ffe0e0;
+        }
+
+        .reactions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 10px;
+        }
+
+        .reaction-button {
+            border: 1px solid #e1e6ef;
+            background: #f5f7fb;
+            border-radius: 18px;
+            padding: 5px 9px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .reaction-button:hover {
+            background: #e9eefb;
+        }
+
+        .reaction-button.selected {
+            background: #e1e9ff;
+            border-color: #526bc0;
+        }
+
+        .reaction-button:disabled {
+            opacity: 0.6;
+            cursor: wait;
+        }
+
+        .composer {
+            border-top: 1px solid #e1e6ef;
+            padding: 12px;
+            background: white;
+        }
+
+        .composer-row {
+            display: flex;
+            gap: 8px;
+        }
+
+        #messageInput {
+            flex: 1;
+            min-width: 0;
+            border: 1px solid #ccd3df;
+            border-radius: 9px;
+            padding: 12px;
+            font-size: 15px;
+            outline: none;
+        }
+
+        #messageInput:focus {
+            border-color: #526bc0;
+        }
+
+        button.primary {
+            border: 0;
+            border-radius: 9px;
+            padding: 0 18px;
+            background: #263b80;
+            color: white;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        button.primary:hover {
+            background: #1d2e68;
+        }
+
+        .file-row {
+            margin-top: 10px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        #fileInput {
+            max-width: 100%;
+        }
+
+        #status {
+            color: #667085;
+            font-size: 12px;
+            margin-top: 7px;
+            min-height: 15px;
+        }
+
+        #replyComposer {
+            display: none;
+            background: #eef2fb;
+            border-left: 4px solid #526bc0;
+            border-radius: 7px;
+            padding: 9px 10px;
+            margin-bottom: 10px;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+        }
+
+        #replyComposerContent {
+            min-width: 0;
+            overflow-wrap: anywhere;
+            font-size: 13px;
+        }
+
+        #replyComposerContent strong {
+            display: block;
+            color: #263b80;
+            margin-bottom: 4px;
+        }
+
+        #replyComposerContent span {
+            color: #596579;
+        }
+
+        #cancelReplyButton {
+            border: 0;
+            background: transparent;
+            color: #b42318;
+            cursor: pointer;
+            font-size: 18px;
+            flex-shrink: 0;
+        }
+
+        @media (max-width: 500px) {
+            header {
+                padding: 14px;
+            }
+
+            #messages {
+                padding: 12px;
+            }
+
+            .composer {
+                padding: 9px;
+            }
+
+            button.primary {
+                padding: 0 12px;
+            }
+
+            .message-time {
+                font-size: 10px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="app">
+        <header>
+            <h1>NexaChat</h1>
+            <p>Your local network messenger</p>
+        </header>
+
+        <main id="messages">
+            <p id="loadingText">Loading messages...</p>
+        </main>
+
+        <section class="composer">
+
+            <div id="replyComposer">
+                <div id="replyComposerContent"></div>
+                <button id="cancelReplyButton"
+                    type="button" title="Cancel reply">×</button>
+            </div>
+
+            <div class="composer-row">
+                <input id="messageInput"
+                    type="text"
+                    placeholder="Type a message..."
+                    autocomplete="off">
+
+                <button class="primary" id="sendButton" type="button">
+                    Send
+                </button>
+            </div>
+
+            <div class="file-row">
+                <input id="fileInput" type="file">
+
+                <button class="primary" id="uploadButton" type="button">
+                    Upload
+                </button>
+            </div>
+
+            <div id="status"></div>
+        </section>
+    </div>
+
+    <script>
+        const messagesElement = document.getElementById("messages");
+        const messageInput = document.getElementById("messageInput");
+        const fileInput = document.getElementById("fileInput");
+        const statusElement = document.getElementById("status");
+
+        const replyComposer = document.getElementById("replyComposer");
+        const replyComposerContent =
+            document.getElementById("replyComposerContent");
+
+        const sender = prompt("Enter your name:", "Mobile") || "Guest";
+
+        let deviceId = localStorage.getItem("nexachat_device_id");
+
+        if (!deviceId) {
+            if (window.crypto && crypto.randomUUID) {
+                deviceId = crypto.randomUUID();
+            } else {
+                deviceId = "device-" + Date.now() + "-" +
+                    Math.random().toString(16).slice(2);
+            }
+
+            localStorage.setItem("nexachat_device_id", deviceId);
+        }
+
+        const MAX_FILE_SIZE = 100 * 1024 * 1024;
+
+        const reactionEmojis = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+        let knownMessageSignature = "";
+        let firstLoad = true;
+        let isLoading = false;
+        let replyingTo = null;
+
+        function setStatus(message) {
+            statusElement.textContent = message;
+        }
+
+        function isDeleted(message) {
+            return message.message === "This message was deleted";
+        }
+
+        function getMessagePreview(message) {
+            if (isDeleted(message)) {
+                return "This message was deleted";
+            }
+
+            if (message.file_id) {
+                return "📎 " + message.message;
+            }
+
+            return message.message;
+        }
+
+        function selectReply(message) {
+            if (isDeleted(message)) return;
+
+            replyingTo = message;
+            replyComposerContent.replaceChildren();
+
+            const name = document.createElement("strong");
+            name.textContent = "Replying to " + message.sender;
+
+            const preview = document.createElement("span");
+            preview.textContent = getMessagePreview(message);
+
+            replyComposerContent.append(name, preview);
+            replyComposer.style.display = "flex";
+            messageInput.focus();
+        }
+
+        function cancelReply() {
+            replyingTo = null;
+            replyComposer.style.display = "none";
+            replyComposerContent.replaceChildren();
+        }
+
+        async function sendMessage() {
+            const message = messageInput.value.trim();
+            if (!message) return;
+
+            try {
+                const payload = {
+                    sender: sender,
+                    message: message
+                };
+
+                if (replyingTo) {
+                    payload.reply_to = replyingTo.id;
+                }
+
+                const response = await fetch("/api/messages", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                const result = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(result.error || "Message could not be sent");
+                }
+
+                messageInput.value = "";
+                cancelReply();
+                setStatus("");
+                receiveMessages();
+
+            } catch (error) {
+                setStatus("Could not send message: " + error.message);
+            }
+        }
+
+        async function editMessage(message) {
+            const updatedText = prompt("Edit your message:", message.message);
+
+            if (updatedText === null) return;
+
+            const cleanText = updatedText.trim();
+
+            if (!cleanText) {
+                alert("Message cannot be empty.");
+                return;
+            }
+
+            try {
+                const response = await fetch("/api/messages/edit", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        id: message.id,
+                        message: cleanText,
+                        sender: sender
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || "Edit failed");
+                }
+
+                receiveMessages();
+
+            } catch (error) {
+                alert("Could not edit message: " + error.message);
+            }
+        }
+
+        async function deleteForMe(message) {
+            if (!confirm("Delete this message from this device only?")) {
+                return;
+            }
+
+            try {
+                const response = await fetch("/api/messages/hide", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        id: message.id,
+                        device_id: deviceId
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || "Delete failed");
+                }
+
+                receiveMessages();
+
+            } catch (error) {
+                alert("Could not delete message: " + error.message);
+            }
+        }
+
+        async function deleteForEveryone(message) {
+            if (!confirm("Delete this message for everyone? This cannot be undone.")) {
+                return;
+            }
+
+            try {
+                const response = await fetch("/api/messages/delete-everyone", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        id: message.id,
+                        sender: sender
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || "Delete failed");
+                }
+
+                receiveMessages();
+
+            } catch (error) {
+                alert("Could not delete message: " + error.message);
+            }
+        }
+
+        async function toggleReaction(message, emoji, button) {
+            button.disabled = true;
+
+            try {
+                const response = await fetch("/api/messages/react", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        message_id: message.id,
+                        device_id: deviceId,
+                        emoji: emoji
+                    })
+                });
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || "Reaction failed");
+                }
+
+                await receiveMessages();
+
+            } catch (error) {
+                setStatus("Could not react: " + error.message);
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        function displayReactions(message, card) {
+            if (isDeleted(message)) return;
+
+            const reactionContainer = document.createElement("div");
+            reactionContainer.className = "reactions";
+
+            const existingReactions = message.reactions || [];
+
+            reactionEmojis.forEach(emoji => {
+                const reaction = existingReactions.find(
+                    item => item.emoji === emoji
+                );
+
+                const count = reaction ? reaction.count : 0;
+                const selected = reaction ? reaction.reacted : false;
+
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "reaction-button";
+
+                if (selected) {
+                    button.classList.add("selected");
+                }
+
+                button.textContent = count > 0
+                    ? emoji + " " + count
+                    : emoji;
+
+                button.title = selected
+                    ? "Remove your reaction"
+                    : "React with " + emoji;
+
+                button.addEventListener("click", function () {
+                    toggleReaction(message, emoji, button);
+                });
+
+                reactionContainer.appendChild(button);
+            });
+
+            card.appendChild(reactionContainer);
+        }
+
+        function displayReplyPreview(message) {
+            if (!message.reply_to) return null;
+
+            const preview = document.createElement("div");
+            preview.className = "reply-preview";
+
+            if (
+                message.reply_message === null ||
+                message.reply_message === undefined ||
+                message.reply_message === "This message was deleted"
+            ) {
+                preview.classList.add("deleted-reply");
+
+                const deletedText = document.createElement("span");
+                deletedText.textContent = "Original message was deleted";
+                preview.appendChild(deletedText);
+
+            } else {
+                const replySender = document.createElement("strong");
+                replySender.textContent =
+                    message.reply_sender || "Original message";
+
+                const replyText = document.createElement("span");
+
+                replyText.textContent = message.reply_file_id
+                    ? "📎 " + message.reply_message
+                    : message.reply_message;
+
+                preview.append(replySender, replyText);
+            }
+
+            return preview;
+        }
+
+        function displayMessage(message) {
+            const card = document.createElement("div");
+            card.className = "message";
+
+            const top = document.createElement("div");
+            top.className = "message-top";
+
+            const senderElement = document.createElement("span");
+            senderElement.className = "sender";
+            senderElement.textContent = message.sender;
+
+            const timeElement = document.createElement("span");
+            timeElement.className = "message-time";
+            timeElement.textContent = message.time;
+
+            top.append(senderElement, timeElement);
+            card.appendChild(top);
+
+            const replyPreview = displayReplyPreview(message);
+
+            if (replyPreview) {
+                card.appendChild(replyPreview);
+            }
+
+            const body = document.createElement("div");
+            body.className = "message-text";
+
+            if (isDeleted(message)) {
+                body.textContent = "🚫 This message was deleted";
+                body.style.color = "#778195";
+                body.style.fontStyle = "italic";
+
+            } else if (message.file_id) {
+                const link = document.createElement("a");
+
+                link.className = "file-link";
+                link.href = "/api/download/" +
+                    encodeURIComponent(message.file_id);
+                link.textContent = "📎 " + message.message;
+                link.download = "";
+
+                body.appendChild(link);
+
+            } else {
+                body.textContent = message.message;
+            }
+
+            if (message.edited) {
+                const editedLabel = document.createElement("span");
+                editedLabel.className = "edited";
+                editedLabel.textContent = "(edited)";
+                body.appendChild(editedLabel);
+            }
+
+            card.appendChild(body);
+
+            // Reaction buttons and counts
+            displayReactions(message, card);
+
+            const actions = document.createElement("div");
+            const copyButton = document.createElement("button");
+        copyButton.textContent = "Copy";
+        copyButton.onclick = async () => {
+        try {
+        await navigator.clipboard.writeText(message.message);
+        copyButton.textContent = "Copied!";
+        setTimeout(() => {
+            copyButton.textContent = "Copy";
+         }, 1500);
+         } catch (error) {
+        const textArea = document.createElement("textarea");
+        textArea.value = message.message;
+        document.body.appendChild(textArea);
+        textArea.select();
+        document.execCommand("copy");
+        textArea.remove();
+        copyButton.textContent = "Copied!";
+        setTimeout(() => {
+            copyButton.textContent = "Copy";
+        }, 1500);
+         }
+           };
+           actions.appendChild(copyButton);
+           const forwardButton = document.createElement("button");
+           forwardButton.textContent = "Forward";
+
+           forwardButton.onclick = async () => {
+           const forwardedText = prompt(
+           "Forward this message?",
+           message.message
+           );
+
+            if (forwardedText === null || forwardedText.trim() === "") {
+            return;
+            }
+
+            try {
+            const response = await fetch("/api/messages", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                sender: sender,
+                message: forwardedText
+            })
+           });
+
+           if (response.ok) {
+            await receiveMessages();
+           } else {
+            alert("Could not forward message.");
+            }
+           } catch (error) {
+            alert("Forward failed. Please try again.");
+            }
+            };
+
+            actions.appendChild(forwardButton);
+            const starButton = document.createElement("button");
+starButton.textContent = "⭐ Star";
+
+starButton.onclick = () => {
+    let starredMessages = JSON.parse(
+        localStorage.getItem("starredMessages") || "[]"
+    );
+
+    if (starredMessages.includes(message.id)) {
+        starredMessages = starredMessages.filter(
+            id => id !== message.id
+        );
+        starButton.textContent = "⭐ Star";
+    } else {
+        starredMessages.push(message.id);
+        starButton.textContent = "★ Starred";
+    }
+
+    localStorage.setItem(
+        "starredMessages",
+        JSON.stringify(starredMessages)
+    );
+};
+
+let starredMessages = JSON.parse(
+    localStorage.getItem("starredMessages") || "[]"
+);
+
+if (starredMessages.includes(message.id)) {
+    starButton.textContent = "★ Starred";
+}
+
+actions.appendChild(starButton);
+const pinButton = document.createElement("button");
+pinButton.textContent = "📌 Pin";
+
+pinButton.onclick = () => {
+    let pinnedMessages = JSON.parse(
+        localStorage.getItem("pinnedMessages") || "[]"
+    );
+
+    if (pinnedMessages.includes(message.id)) {
+        pinnedMessages = pinnedMessages.filter(
+            id => id !== message.id
+        );
+        pinButton.textContent = "📌 Pin";
+    } else {
+        pinnedMessages.push(message.id);
+        pinButton.textContent = "📌 Pinned";
+    }
+
+    localStorage.setItem(
+        "pinnedMessages",
+        JSON.stringify(pinnedMessages)
+    );
+};
+
+let pinnedMessages = JSON.parse(
+    localStorage.getItem("pinnedMessages") || "[]"
+);
+
+if (pinnedMessages.includes(message.id)) {
+    pinButton.textContent = "📌 Pinned";
+}
+
+actions.appendChild(pinButton);
+            actions.className = "actions";
+
+            const deleted = isDeleted(message);
+
+            if (!deleted) {
+                const replyButton = document.createElement("button");
+                replyButton.type = "button";
+                replyButton.textContent = "↩ Reply";
+
+                replyButton.addEventListener("click", function () {
+                    selectReply(message);
+                });
+
+                actions.appendChild(replyButton);
+            }
+
+            if (!deleted && message.sender === sender) {
+                if (!message.file_id) {
+                    const editButton = document.createElement("button");
+                    editButton.type = "button";
+                    editButton.textContent = "✏️ Edit";
+
+                    editButton.addEventListener("click", function () {
+                        editMessage(message);
+                    });
+
+                    actions.appendChild(editButton);
+                }
+
+                const deleteEveryoneButton =
+                    document.createElement("button");
+
+                deleteEveryoneButton.type = "button";
+                deleteEveryoneButton.className = "delete-button";
+                deleteEveryoneButton.textContent = "🗑 Delete for everyone";
+
+                deleteEveryoneButton.addEventListener("click", function () {
+                    deleteForEveryone(message);
+                });
+
+                actions.appendChild(deleteEveryoneButton);
+            }
+
+            if (!deleted) {
+                const deleteButton = document.createElement("button");
+                deleteButton.type = "button";
+                deleteButton.className = "delete-button";
+                deleteButton.textContent = "🗑 Delete for me";
+
+                deleteButton.addEventListener("click", function () {
+                    deleteForMe(message);
+                });
+
+                actions.appendChild(deleteButton);
+            }
+
+            if (actions.children.length > 0) {
+                card.appendChild(actions);
+            }
+
+            messagesElement.appendChild(card);
+        }
+
+        async function receiveMessages() {
+            if (isLoading) return;
+
+            isLoading = true;
+
+            try {
+                const wasAtBottom =
+                    messagesElement.scrollHeight -
+                    messagesElement.scrollTop -
+                    messagesElement.clientHeight < 80;
+
+                const response = await fetch(
+                    "/api/messages?after=0&device_id=" +
+                    encodeURIComponent(deviceId),
+                    { cache: "no-store" }
+                );
+
+                if (!response.ok) {
+                    throw new Error("Could not load messages");
+                }
+
+                const data = await response.json();
+                const messages = data.messages || [];
+
+                const signature = JSON.stringify(
+                    messages.map(message => [
+                        message.id,
+                        message.sender,
+                        message.message,
+                        message.file_id,
+                        message.time,
+                        message.edited,
+                        message.reply_to,
+                        message.reply_sender,
+                        message.reply_message,
+                        message.reply_file_id,
+                        message.reactions
+                    ])
+                );
+
+                const needsRedraw =
+                    firstLoad || signature !== knownMessageSignature;
+
+                if (needsRedraw) {
+                    messagesElement.replaceChildren();
+
+                    if (messages.length === 0) {
+                        const empty = document.createElement("p");
+                        empty.textContent = "No messages yet. Say hello!";
+                        empty.style.color = "#778195";
+                        messagesElement.appendChild(empty);
+
+                    } else {
+                        messages.forEach(displayMessage);
+                    }
+
+                    knownMessageSignature = signature;
+
+                    if (firstLoad || wasAtBottom) {
+                        messagesElement.scrollTop =
+                            messagesElement.scrollHeight;
+                    }
+                }
+
+                firstLoad = false;
+                setStatus("");
+
+            } catch (error) {
+                setStatus("Connection problem. Retrying...");
+            } finally {
+                isLoading = false;
+            }
+        }
+
+        async function uploadFile() {
+            const file = fileInput.files[0];
+
+            if (!file) {
+                alert("Please choose a file first.");
+                return;
+            }
+
+            if (file.size > MAX_FILE_SIZE) {
+                alert("The maximum file size is 100 MB.");
+                return;
+            }
+
+            setStatus("Uploading file...");
+
+            try {
+                const formData = new FormData();
+
+                formData.append("file", file);
+                formData.append("sender", sender);
+                formData.append("message", file.name);
+
+                const response = await fetch("/api/upload", {
+                    method: "POST",
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || "Upload failed");
+                }
+
+                fileInput.value = "";
+                setStatus("File uploaded successfully.");
+                receiveMessages();
+
+            } catch (error) {
+                setStatus("Upload failed: " + error.message);
+            }
+        }
+
+        document.getElementById("sendButton").addEventListener(
+            "click", sendMessage
+        );
+
+        messageInput.addEventListener("keydown", function (event) {
+            if (event.key === "Enter") {
+                sendMessage();
+            }
+        });
+
+        document.getElementById("uploadButton").addEventListener(
+            "click", uploadFile
+        );
+
+        document.getElementById("cancelReplyButton").addEventListener(
+            "click", cancelReply
+        );
+
+        receiveMessages();
+        setInterval(receiveMessages, 1000);
+    </script>
+</body>
+</html>
