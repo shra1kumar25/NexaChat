@@ -6,3 +6,28 @@ app_backup.py
 app_before_*.py
 index_backup.html
 index_before_*.html
+
+# Local backups
+backups/
+*.backup
+*_backup*
+app.py_before_*
+index.html.backup
+
+# Database files
+*.db
+*.db.*
+
+# Secrets and certificates
+.env
+certs/
+
+# Local environment
+venv/
+received_files/
+__pycache__/
+
+# Temporary files
+id
+0
+item.emoji
