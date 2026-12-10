@@ -1,0 +1,11 @@
+services:
+  nexachat:
+    build: .
+    container_name: nexachat
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./nexachat.db:/app/nexachat.db
+      - ./received_files:/app/received_files
+      - ./certs:/app/certs:ro
+    restart: unless-stopped
