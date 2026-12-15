@@ -327,6 +327,11 @@ def initialize_database():
             ALTER TABLE messages
             ADD COLUMN forwarded_from_id INTEGER
         """)
+    if "security_json" not in message_columns:
+        cursor.execute("""
+            ALTER TABLE messages
+            ADD COLUMN security_json TEXT
+        """)
 
     voice_call_columns = {
         row["name"] for row in cursor.execute(
@@ -514,6 +519,8 @@ class ChatHandler(BaseHTTPRequestHandler):
 
             for row in rows:
                 item = dict(row)
+                security_json = item.pop("security_json", None)
+                item["security"] = json.loads(security_json) if security_json else None
 
                 members = connection.execute("""
                     SELECT u.id, u.username
@@ -605,16 +612,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             })
             return
         
-        security_result = scan_message_with_shield(message)
 
-        security_result = scan_message_with_shield(message)
-
-        if security_result["blocked"]:
-            self.send_json({
-                "error": "Message blocked by Nexa Shield",
-                "security": security_result
-            }, 400)
-            return
 
 
         if path == "/api/messages":
@@ -644,6 +642,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     u.username AS sender,
                     m.message,
                     m.file_id,
+                    m.security_json,
                     m.time,
                     m.edited,
                     m.reply_to,
@@ -1493,6 +1492,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
         message = str(data.get("message", "")).strip()
+        
+         scan_result = scan_message_with_shield(message)
+         security_json = json.dumps(scan_result)
 
         if not message or len(message) > 10000:
             self.send_json({
@@ -1521,17 +1523,18 @@ class ChatHandler(BaseHTTPRequestHandler):
                 }, 404)
                 return
 
-        cursor = connection.execute("""
-            INSERT INTO messages
-            (conversation_id, sender_id, message, time, reply_to)
-            VALUES (?, ?, ?, ?, ?)
-        """, (
-            conversation_id,
-            user["id"],
-            message,
-            time.strftime("%Y-%m-%d %H:%M:%S"),
-            reply_to
-        ))
+cursor = connection.execute("""
+    INSERT INTO messages
+    (conversation_id, sender_id, message, time, reply_to, security_json)
+    VALUES (?, ?, ?, ?, ?, ?)
+""", (
+    conversation_id,
+    user["id"],
+    message,
+    time.strftime("%Y-%m-%d %H:%M:%S"),
+    reply_to,
+    security_json
+))
 
         message_id = cursor.lastrowid
         connection.commit()
@@ -1881,6 +1884,22 @@ class ChatHandler(BaseHTTPRequestHandler):
 
             message_text = caption or filename
 
+            # Nexa Shield file scanning
+            if filename.lower().endswith(".apk"):
+                security_result = security_engine.scan_apk(file_path)
+            else:
+                security_result = security_engine.scan_file(file_path)
+
+            if security_result.get("risk_level") != "LOW":
+                if os.path.isfile(file_path):
+                    os.remove(file_path)
+
+                self.send_json({
+                    "error": "File blocked by Nexa Shield",
+                    "security": security_result
+                }, 400)
+                return
+
             connection = get_connection()
 
             cursor = connection.execute("""
@@ -1908,15 +1927,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "error": "Could not save uploaded file"
             }, 500)
             return
-        except Exception:
-            if os.path.isfile(file_path):
-                os.remove(file_path)
-
-            self.send_json({
-                "error": "Could not save uploaded file"
-            }, 500)
-            return
-
+                
         self.send_json({
             "success": True,
             "file_id": file_id,
@@ -1934,7 +1945,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     initialize_database()
 
-    HTTPS_PORT = 8443
+    HTTPS_PORT = 8444
 
     server = ThreadingHTTPServer((HOST, HTTPS_PORT), ChatHandler)
 
