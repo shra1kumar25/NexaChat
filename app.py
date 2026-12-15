@@ -1492,9 +1492,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
         message = str(data.get("message", "")).strip()
-        
-         scan_result = scan_message_with_shield(message)
-         security_json = json.dumps(scan_result)
+        scan_result = scan_message_with_shield(message)
+        security_json = json.dumps(scan_result)
 
         if not message or len(message) > 10000:
             self.send_json({
@@ -1523,18 +1522,18 @@ class ChatHandler(BaseHTTPRequestHandler):
                 }, 404)
                 return
 
-cursor = connection.execute("""
-    INSERT INTO messages
-    (conversation_id, sender_id, message, time, reply_to, security_json)
-    VALUES (?, ?, ?, ?, ?, ?)
-""", (
-    conversation_id,
-    user["id"],
-    message,
-    time.strftime("%Y-%m-%d %H:%M:%S"),
-    reply_to,
-    security_json
-))
+        cursor = connection.execute("""
+            INSERT INTO messages
+            (conversation_id, sender_id, message, time, reply_to, security_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (
+            conversation_id,
+            user["id"],
+            message,
+            time.strftime("%Y-%m-%d %H:%M:%S"),
+            reply_to,
+            security_json
+        ))
 
         message_id = cursor.lastrowid
         connection.commit()
@@ -1685,8 +1684,10 @@ cursor = connection.execute("""
 
         if path == "/api/messages/edit":
             message = str(data.get("message", "")).strip()
+            scan_result = scan_message_with_shield(message)
+            security_json = json.dumps(scan_result)
 
-            if (
+        if  (
                 row["sender_id"] != user["id"]
                 or row["file_id"]
                 or not message
@@ -1697,16 +1698,15 @@ cursor = connection.execute("""
                     "error": "You cannot edit this message"
                 }, 403)
                 return
+        security_result = scan_message_with_shield(message)
 
-            security_result = scan_message_with_shield(message)
-
-            if security_result["blocked"]:
-                connection.close()
-                self.send_json({
-                    "error": "Edited message blocked by Nexa Shield",
-                    "security": security_result
-                }, 400)
-                return
+        if security_result["blocked"]:
+            connection.close()
+            self.send_json({
+                "error": "Message blocked by Nexa Shield",
+                "security": security_result
+            }, 403)
+            return
 
             connection.execute("""
                 UPDATE messages SET message = ?, edited = 1
