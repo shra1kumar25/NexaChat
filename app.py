@@ -1,4 +1,3 @@
-
 import hashlib
 import hmac
 import json
@@ -18,6 +17,9 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, unquote
 
+from security.security_engine import SecurityEngine
+
+security_engine = SecurityEngine()
 
 HOST = "0.0.0.0"
 PORT = 8080
@@ -67,6 +69,39 @@ def verify_argon2_password(password, hashed_password):
 
 def hash_token(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def scan_message_with_shield(message):
+    """Scan chat messages and embedded URLs using Nexa Shield."""
+
+    message_result = security_engine.scan_message(message)
+
+    urls = re.findall(
+        r'https?://[^\s<>"\']+',
+        message,
+        re.IGNORECASE
+    )
+
+    url_results = []
+
+    for url in urls:
+        url = url.rstrip(".,!?;:)")
+        if url:
+            url_results.append(security_engine.scan_url(url))
+
+    blocked = (
+        message_result.get("risk_level") == "HIGH"
+        or any(
+            result.get("risk_level") == "HIGH"
+            for result in url_results
+        )
+    )
+
+    return {
+        "blocked": blocked,
+        "message_scan": message_result,
+        "url_scans": url_results
+    }
 
 
 def initialize_database():
@@ -569,6 +604,18 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "users": [dict(row) for row in rows]
             })
             return
+        
+        security_result = scan_message_with_shield(message)
+
+        security_result = scan_message_with_shield(message)
+
+        if security_result["blocked"]:
+            self.send_json({
+                "error": "Message blocked by Nexa Shield",
+                "security": security_result
+            }, 400)
+            return
+
 
         if path == "/api/messages":
             params = parse_qs(parsed.query)
@@ -1632,6 +1679,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Message not found"}, 404)
             return
 
+
         if path == "/api/messages/edit":
             message = str(data.get("message", "")).strip()
 
@@ -1646,6 +1694,22 @@ class ChatHandler(BaseHTTPRequestHandler):
                     "error": "You cannot edit this message"
                 }, 403)
                 return
+
+            security_result = scan_message_with_shield(message)
+
+            if security_result["blocked"]:
+                connection.close()
+                self.send_json({
+                    "error": "Edited message blocked by Nexa Shield",
+                    "security": security_result
+                }, 400)
+                return
+
+            connection.execute("""
+                UPDATE messages SET message = ?, edited = 1
+                WHERE id = ?
+            """, (message, message_id))
+
 
             connection.execute("""
                 UPDATE messages SET message = ?, edited = 1
@@ -1836,6 +1900,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             connection.commit()
             connection.close()
 
+        except Exception:
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+
+            self.send_json({
+                "error": "Could not save uploaded file"
+            }, 500)
+            return
         except Exception:
             if os.path.isfile(file_path):
                 os.remove(file_path)
