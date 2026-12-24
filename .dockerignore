@@ -1,0 +1,13 @@
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.git/
+.env
+*.db
+*.db-*
+*.backup
+backups/
+received_files/*
+certs/*-key.pem

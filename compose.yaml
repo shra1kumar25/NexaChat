@@ -3,7 +3,7 @@ services:
     build: .
     container_name: nexachat
     ports:
-      - "8443:8443"
+      - "8443:8444"
     volumes:
       - ./nexachat.db:/app/nexachat.db
       - ./received_files:/app/received_files

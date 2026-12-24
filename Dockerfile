@@ -1,21 +1,42 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS builder
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+WORKDIR /build
+
+COPY requirements.txt .
+
+RUN pip wheel --no-cache-dir --wheel-dir=/wheels -r requirements.txt
+
+
+FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HOME=/tmp \
+    TMPDIR=/tmp
 
-RUN groupadd --gid 1000 nexachat && \
-    useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin nexachat
+COPY --from=builder /wheels /wheels
 
-RUN chown 1000:1000 /app
+RUN pip install --no-index --find-links=/wheels /wheels/* \
+    && rm -rf /wheels \
+    && groupadd --gid 1000 nexachat \
+    && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin nexachat \
+    && mkdir -p /app/received_files /app/certs \
+    && chown -R 1000:1000 /app
+
 COPY --chown=1000:1000 app.py index.html ./
+COPY --chown=1000:1000 security ./security
+
+RUN chmod -R a=rX /app
 
 USER 1000:1000
 
-EXPOSE 8443
+EXPOSE 8444
 
-CMD ["python", "app.py"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD ["python", "-c", "import socket,ssl; s=socket.create_connection(('127.0.0.1',8444),timeout=3); c=ssl._create_unverified_context().wrap_socket(s,server_hostname='localhost'); c.close()"]
+
+ENTRYPOINT ["python", "app.py"]
