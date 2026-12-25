@@ -1,4 +1,3 @@
-
 from datetime import datetime, timezone
 
 from security.spam_detection import SpamDetector
@@ -30,18 +29,13 @@ class SecurityEngine:
                 "fraud_detection",
                 "url_scanner",
                 "apk_scanner",
-                "file_scanner"
-            ]
+                "file_scanner",
+            ],
         }
 
     def combine_results(self, category, results):
 
-        severity = {
-            "LOW": 1,
-            "MEDIUM": 2,
-            "HIGH": 3,
-            "UNKNOWN": 0
-        }
+        severity = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "UNKNOWN": 0}
 
         valid_levels = [
             result["risk_level"]
@@ -52,10 +46,7 @@ class SecurityEngine:
         if not valid_levels:
             risk_level = "UNKNOWN"
         else:
-            risk_level = max(
-                valid_levels,
-                key=lambda level: severity[level]
-            )
+            risk_level = max(valid_levels, key=lambda level: severity[level])
 
         findings = []
 
@@ -70,13 +61,15 @@ class SecurityEngine:
             "status": (
                 "THREAT_INDICATORS_DETECTED"
                 if risk_level in ["HIGH", "MEDIUM"]
-                else "NO_SUSPICIOUS_INDICATORS"
-                if risk_level == "LOW"
-                else "SCAN_INCOMPLETE"
+                else (
+                    "NO_SUSPICIOUS_INDICATORS"
+                    if risk_level == "LOW"
+                    else "SCAN_INCOMPLETE"
+                )
             ),
             "scans": results,
             "findings": findings,
-            "scanned_at": datetime.now(timezone.utc).isoformat()
+            "scanned_at": datetime.now(timezone.utc).isoformat(),
         }
 
     def scan_message(self, message):
@@ -84,34 +77,22 @@ class SecurityEngine:
         spam_result = self.spam_detector.scan_message(message)
         fraud_result = self.fraud_detector.scan_message(message)
 
-        return self.combine_results(
-            "message",
-            [spam_result, fraud_result]
-        )
+        return self.combine_results("message", [spam_result, fraud_result])
 
     def scan_url(self, url):
         result = self.url_scanner.scan_url(url)
 
-        return self.combine_results(
-            "url",
-            [result]
-        )
+        return self.combine_results("url", [result])
 
     def scan_apk(self, file_path):
         result = self.apk_scanner.scan_apk(file_path)
 
-        return self.combine_results(
-            "apk",
-            [result]
-        )
+        return self.combine_results("apk", [result])
 
     def scan_file(self, file_path):
         result = self.file_scanner.scan_file(file_path)
 
-        return self.combine_results(
-            "file",
-            [result]
-        )
+        return self.combine_results("file", [result])
 
 
 if __name__ == "__main__":
@@ -122,15 +103,10 @@ if __name__ == "__main__":
     print(engine.get_status())
 
     print("\nMessage Security Test:")
-    print(
-        engine.scan_message(
-            "Congratulations! You have won a free gift. Send OTP."
-        )
-    )
+    print(engine.scan_message("Congratulations! You have won a free gift. Send OTP."))
 
     print("\nURL Security Test:")
     print(engine.scan_url("http://example.com/login"))
 
     print("\nFile Security Test:")
     print(engine.scan_file("invoice.pdf.exe"))
-

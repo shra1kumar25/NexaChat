@@ -1,4 +1,3 @@
-
 import hashlib
 import os
 
@@ -18,7 +17,7 @@ class APKScanner:
             "android.permission.READ_PHONE_STATE",
             "android.permission.REQUEST_INSTALL_PACKAGES",
             "android.permission.SYSTEM_ALERT_WINDOW",
-            "android.permission.BIND_ACCESSIBILITY_SERVICE"
+            "android.permission.BIND_ACCESSIBILITY_SERVICE",
         }
 
     def scan_apk(self, file_path):
@@ -28,7 +27,7 @@ class APKScanner:
                 "category": "apk_security",
                 "risk_level": "UNKNOWN",
                 "status": "FILE_NOT_FOUND",
-                "findings": ["APK file does not exist"]
+                "findings": ["APK file does not exist"],
             }
 
         if not file_path.lower().endswith(".apk"):
@@ -36,7 +35,7 @@ class APKScanner:
                 "category": "apk_security",
                 "risk_level": "UNKNOWN",
                 "status": "INVALID_FILE",
-                "findings": ["File must have an .apk extension"]
+                "findings": ["File must have an .apk extension"],
             }
 
         try:
@@ -50,14 +49,12 @@ class APKScanner:
                     "category": "apk_security",
                     "risk_level": "UNKNOWN",
                     "status": "INVALID_APK",
-                    "findings": ["APK structure is invalid"]
+                    "findings": ["APK structure is invalid"],
                 }
 
             permissions = set(apk.get_permissions() or [])
 
-            suspicious = sorted(
-                permissions.intersection(self.suspicious_permissions)
-            )
+            suspicious = sorted(permissions.intersection(self.suspicious_permissions))
 
             findings = [
                 f"Sensitive Android permission detected: {permission}"
@@ -71,14 +68,15 @@ class APKScanner:
                 "risk_level": risk_level,
                 "status": (
                     "SUSPICIOUS_PERMISSIONS_DETECTED"
-                    if suspicious else "NO_FLAGGED_PERMISSIONS"
+                    if suspicious
+                    else "NO_FLAGGED_PERMISSIONS"
                 ),
                 "app_name": apk.get_app_name(),
                 "package_name": apk.get_package(),
                 "sha256": file_hash,
                 "permissions": sorted(permissions),
                 "suspicious_permissions": suspicious,
-                "findings": findings
+                "findings": findings,
             }
 
         except Exception as error:
@@ -86,7 +84,7 @@ class APKScanner:
                 "category": "apk_security",
                 "risk_level": "UNKNOWN",
                 "status": "SCAN_ERROR",
-                "findings": [str(error)]
+                "findings": [str(error)],
             }
 
 
@@ -98,4 +96,3 @@ if __name__ == "__main__":
 
     print("Nexa Shield APK Scan Result:")
     print(result)
-

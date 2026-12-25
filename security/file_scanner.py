@@ -6,8 +6,14 @@ class FileScanner:
 
     def __init__(self):
         self.dangerous_extensions = {
-            ".exe", ".bat", ".cmd", ".scr",
-            ".ps1", ".vbs", ".js", ".jar"
+            ".exe",
+            ".bat",
+            ".cmd",
+            ".scr",
+            ".ps1",
+            ".vbs",
+            ".js",
+            ".jar",
         }
 
         self.max_file_size = 100 * 1024 * 1024  # 100 MB
@@ -19,7 +25,7 @@ class FileScanner:
                 "category": "file_security",
                 "risk_level": "UNKNOWN",
                 "status": "FILE_NOT_FOUND",
-                "findings": ["File does not exist"]
+                "findings": ["File does not exist"],
             }
 
         findings = []
@@ -33,7 +39,12 @@ class FileScanner:
         parts = filename.lower().split(".")
 
         if len(parts) >= 3 and parts[-2] in {
-            "pdf", "jpg", "jpeg", "png", "doc", "docx"
+            "pdf",
+            "jpg",
+            "jpeg",
+            "png",
+            "doc",
+            "docx",
         }:
             findings.append("Possible double file extension detected")
 
@@ -60,7 +71,7 @@ class FileScanner:
             "sha256": sha256.hexdigest(),
             "risk_level": risk_level,
             "status": status,
-            "findings": findings
+            "findings": findings,
         }
 
 

@@ -1,4 +1,3 @@
-
 import re
 
 
@@ -15,7 +14,7 @@ class SpamDetector:
             r"verify your account",
             r"send.*otp",
             r"share.*password",
-            r"congratulations.*winner"
+            r"congratulations.*winner",
         ]
 
     def scan_message(self, message):
@@ -25,16 +24,14 @@ class SpamDetector:
                 "category": "spam",
                 "risk_level": "UNKNOWN",
                 "status": "INVALID_INPUT",
-                "findings": ["Message is empty or invalid"]
+                "findings": ["Message is empty or invalid"],
             }
 
         findings = []
 
         for pattern in self.spam_patterns:
             if re.search(pattern, message, re.IGNORECASE):
-                findings.append(
-                    f"Suspicious message pattern detected: {pattern}"
-                )
+                findings.append(f"Suspicious message pattern detected: {pattern}")
 
         if len(findings) >= 2:
             risk_level = "HIGH"
@@ -50,7 +47,7 @@ class SpamDetector:
             "category": "spam",
             "risk_level": risk_level,
             "status": status,
-            "findings": findings
+            "findings": findings,
         }
 
 
@@ -62,7 +59,7 @@ if __name__ == "__main__":
         "Hello, how are you?",
         "Congratulations! You have won a free gift",
         "Urgent action required! Verify your account and send OTP",
-        "Let's join the meeting tomorrow"
+        "Let's join the meeting tomorrow",
     ]
 
     for message in test_messages:

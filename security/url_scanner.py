@@ -1,4 +1,3 @@
-
 import re
 from urllib.parse import urlparse
 
@@ -16,7 +15,7 @@ class URLScanner:
             r"wallet",
             r"password",
             r"otp",
-            r"claim"
+            r"claim",
         ]
 
         self.shorteners = [
@@ -25,7 +24,7 @@ class URLScanner:
             "t.co",
             "cutt.ly",
             "is.gd",
-            "shorturl.at"
+            "shorturl.at",
         ]
 
     def scan_url(self, url):
@@ -35,7 +34,7 @@ class URLScanner:
                 "category": "url_security",
                 "risk_level": "UNKNOWN",
                 "status": "INVALID_INPUT",
-                "findings": ["URL is empty or invalid"]
+                "findings": ["URL is empty or invalid"],
             }
 
         url = url.strip()
@@ -65,9 +64,7 @@ class URLScanner:
 
         for pattern in self.suspicious_patterns:
             if re.search(pattern, parsed.path + "?" + parsed.query, re.IGNORECASE):
-                findings.append(
-                    f"Suspicious URL keyword detected: {pattern}"
-                )
+                findings.append(f"Suspicious URL keyword detected: {pattern}")
 
         if len(findings) >= 2:
             risk_level = "HIGH"
@@ -84,7 +81,7 @@ class URLScanner:
             "risk_level": risk_level,
             "status": status,
             "url": url,
-            "findings": findings
+            "findings": findings,
         }
 
 
@@ -96,10 +93,9 @@ if __name__ == "__main__":
         "https://www.google.com",
         "http://example.com/login",
         "https://bit.ly/verify-account",
-        "http://192.168.1.10/secure-login"
+        "http://192.168.1.10/secure-login",
     ]
 
     for url in test_urls:
         print("\nURL:", url)
         print("Result:", scanner.scan_url(url))
-

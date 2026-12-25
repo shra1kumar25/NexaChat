@@ -1890,7 +1890,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             else:
                 security_result = security_engine.scan_file(file_path)
 
-            if security_result.get("risk_level") != "LOW":
+            if security_result.get("risk_level") == "HIGH":
                 if os.path.isfile(file_path):
                     os.remove(file_path)
 
