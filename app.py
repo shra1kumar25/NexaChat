@@ -905,6 +905,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
         except Exception:
+            auth_logger.warning("Registration failed: invalid request")
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -912,12 +913,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         password = str(data.get("password", ""))
 
         if not re.fullmatch(r"[a-z0-9_]{3,24}", username):
+            auth_logger.warning("Registration failed: invalid username")
             self.send_json({
                 "error": "Username must be 3–24 characters using letters, numbers or underscores"
             }, 400)
             return
 
         if len(password) < 8 or len(password) > 200:
+            auth_logger.warning("Registration failed: invalid password length")
             self.send_json({
                 "error": "Password must be at least 8 characters"
             }, 400)
@@ -944,12 +947,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         except sqlite3.IntegrityError:
             connection.close()
+            auth_logger.warning("Registration failed: username already exists")
             self.send_json({
                 "error": "That username is already taken"
             }, 409)
             return
 
         connection.close()
+        auth_logger.info("User registration successful")
         self.create_session(user_id, username)
 
     def login(self):
