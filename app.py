@@ -43,9 +43,13 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
 def get_connection():
-    connection = sqlite3.connect(DB_PATH)
-    connection.row_factory = sqlite3.Row
-    return connection
+    try:
+        connection = sqlite3.connect(DB_PATH)
+        connection.row_factory = sqlite3.Row
+        return connection
+    except sqlite3.OperationalError:
+        app_logger.exception("Database connection failed")
+        raise
 
 
 def password_hash(password, salt):
