@@ -9,6 +9,7 @@ import time
 import uuid
 import ssl
 
+from logging_config import app_logger, auth_logger, message_logger
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from email import policy
@@ -18,7 +19,6 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, unquote
 
 from security.security_engine import SecurityEngine
-from logging_config import app_logger, auth_logger
 
 security_engine = SecurityEngine()
 
@@ -366,6 +366,7 @@ def initialize_database():
 
     connection.commit()
     connection.close()
+
 
 
 class ChatHandler(BaseHTTPRequestHandler):
@@ -905,7 +906,6 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
         except Exception:
-            auth_logger.warning("Registration failed: invalid request")
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -913,14 +913,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         password = str(data.get("password", ""))
 
         if not re.fullmatch(r"[a-z0-9_]{3,24}", username):
-            auth_logger.warning("Registration failed: invalid username")
             self.send_json({
                 "error": "Username must be 3–24 characters using letters, numbers or underscores"
             }, 400)
             return
 
         if len(password) < 8 or len(password) > 200:
-            auth_logger.warning("Registration failed: invalid password length")
             self.send_json({
                 "error": "Password must be at least 8 characters"
             }, 400)
@@ -947,21 +945,18 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         except sqlite3.IntegrityError:
             connection.close()
-            auth_logger.warning("Registration failed: username already exists")
             self.send_json({
                 "error": "That username is already taken"
             }, 409)
             return
 
         connection.close()
-        auth_logger.info("User registration successful")
         self.create_session(user_id, username)
 
     def login(self):
         try:
             data = self.read_json()
         except Exception:
-            auth_logger.warning("Login failed: invalid request")
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -977,7 +972,6 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.close()
 
         if not row:
-            auth_logger.warning("Login failed: account not found")
             self.send_json({
                 "error": "Incorrect username or password"
             }, 401)
@@ -1007,13 +1001,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                 connection.close()
 
         if not password_valid:
-            auth_logger.warning("Login failed: invalid credentials")
             self.send_json({
                 "error": "Incorrect username or password"
             }, 401)
             return
 
-        auth_logger.info("Login authentication successful")
         self.create_session(row["id"], row["username"])
 
     def create_session(self, user_id, username):
@@ -1078,7 +1070,6 @@ class ChatHandler(BaseHTTPRequestHandler):
 
             connection.commit()
             connection.close()
-            auth_logger.info("User logout completed")
 
         self.send_json({"success": True}, extra_headers={
             "Set-Cookie": (
@@ -1550,6 +1541,17 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.commit()
         connection.close()
 
+        message_id = cursor.lastrowid
+        connection.commit()
+        connection.close()
+
+        message_logger.info("Message stored successfully")
+
+        self.send_json({
+            "success": True,
+            "id": message_id
+        })
+
         self.send_json({
             "success": True,
             "id": message_id
@@ -1667,10 +1669,14 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.commit()
         connection.close()
 
+        message_logger.info("Message forwarded successfully")
+        
         self.send_json({
             "success": True,
             "id": new_id
         })
+
+
 
     def message_action(self, user, path, data):
         try:
@@ -1692,13 +1698,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Message not found"}, 404)
             return
 
-
         if path == "/api/messages/edit":
             message = str(data.get("message", "")).strip()
-            scan_result = scan_message_with_shield(message)
-            security_json = json.dumps(scan_result)
 
-        if  (
+            if (
                 row["sender_id"] != user["id"]
                 or row["file_id"]
                 or not message
@@ -1709,26 +1712,26 @@ class ChatHandler(BaseHTTPRequestHandler):
                     "error": "You cannot edit this message"
                 }, 403)
                 return
-        security_result = scan_message_with_shield(message)
 
-        if security_result["blocked"]:
-            connection.close()
-            self.send_json({
-                "error": "Message blocked by Nexa Shield",
-                "security": security_result
-            }, 403)
-            return
+            security_result = scan_message_with_shield(message)
 
-            connection.execute("""
-                UPDATE messages SET message = ?, edited = 1
-                WHERE id = ?
-            """, (message, message_id))
+            if security_result["blocked"]:
+                connection.close()
+                self.send_json({
+                    "error": "Message blocked by Nexa Shield",
+                    "security": security_result
+                }, 403)
+                return
 
+            security_json = json.dumps(security_result)
 
             connection.execute("""
-                UPDATE messages SET message = ?, edited = 1
+                UPDATE messages
+                SET message = ?, edited = 1, security_json = ?
                 WHERE id = ?
-            """, (message, message_id))
+            """, (message, security_json, message_id))
+
+            message_logger.info("Message edited successfully")
 
         elif path == "/api/messages/delete-everyone":
             if row["sender_id"] != user["id"]:
@@ -1764,11 +1767,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if os.path.isfile(file_path):
                     os.remove(file_path)
 
+            message_logger.info("Message deleted successfully")
+
         elif path == "/api/messages/hide":
             connection.execute("""
                 INSERT OR IGNORE INTO hidden_messages
                 (message_id, user_id) VALUES (?, ?)
             """, (message_id, user["id"]))
+
+            message_logger.info("Message hidden successfully")
 
         elif path == "/api/messages/react":
             emoji = str(data.get("emoji", ""))
@@ -1781,31 +1788,28 @@ class ChatHandler(BaseHTTPRequestHandler):
             existing = connection.execute("""
                 SELECT 1 FROM message_reactions
                 WHERE message_id = ? AND user_id = ? AND emoji = ?
-            """, (
-                message_id,
-                user["id"],
-                emoji
-            )).fetchone()
+            """, (message_id, user["id"], emoji)).fetchone()
 
             if existing:
                 connection.execute("""
                     DELETE FROM message_reactions
                     WHERE message_id = ? AND user_id = ? AND emoji = ?
-                """, (
-                    message_id,
-                    user["id"],
-                    emoji
-                ))
+                """, (message_id, user["id"], emoji))
+
+                message_logger.info("Message reaction removed")
             else:
                 connection.execute("""
                     INSERT INTO message_reactions
                     (message_id, user_id, emoji)
                     VALUES (?, ?, ?)
-                """, (
-                    message_id,
-                    user["id"],
-                    emoji
-                ))
+                """, (message_id, user["id"], emoji))
+
+                message_logger.info("Message reaction added")
+
+        else:
+            connection.close()
+            self.send_json({"error": "Invalid message action"}, 400)
+            return
 
         connection.commit()
         connection.close()
@@ -1930,6 +1934,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             connection.commit()
             connection.close()
 
+            message_logger.info("File message stored successfully")
+
         except Exception:
             if os.path.isfile(file_path):
                 os.remove(file_path)
@@ -1971,8 +1977,6 @@ if __name__ == "__main__":
         server_side=True
     )
 
-    app_logger.info("NexaChat HTTPS server started on port %s", HTTPS_PORT)
-
     print("NexaChat HTTPS server is running")
     print(f"Open on this computer: https://localhost:{HTTPS_PORT}")
     print(f"Listening on HTTPS port {HTTPS_PORT}")
@@ -1984,4 +1988,3 @@ if __name__ == "__main__":
         print("\nStopping NexaChat...")
     finally:
         server.server_close()
-        app_logger.info("NexaChat HTTPS server stopped")
