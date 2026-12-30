@@ -1541,10 +1541,6 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.commit()
         connection.close()
 
-        message_id = cursor.lastrowid
-        connection.commit()
-        connection.close()
-
         message_logger.info("Message stored successfully")
 
         self.send_json({
