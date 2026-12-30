@@ -15,7 +15,7 @@ from argon2.exceptions import VerifyMismatchError
 from email import policy
 from email.parser import BytesParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from http.cookies import SimpleCookie
+from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urlparse, parse_qs, unquote
 
 from security.security_engine import SecurityEngine
@@ -417,7 +417,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             cookie.load(self.headers.get("Cookie", ""))
             token = cookie["nexa_session"].value
-        except Exception:
+        except (CookieError, KeyError):
             return None
 
         connection = get_connection()
