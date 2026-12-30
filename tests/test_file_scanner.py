@@ -1,3 +1,4 @@
+
 import pytest
 
 from security.file_scanner import FileScanner
@@ -37,8 +38,10 @@ def test_double_extension(scanner, tmp_path):
     result = scanner.scan_file(str(file_path))
 
     assert result["risk_level"] == "MEDIUM"
-    assert any("double file extension" in finding.lower()
-               for finding in result["findings"])
+    assert any(
+        "double file extension" in finding.lower()
+        for finding in result["findings"]
+    )
 
 
 def test_missing_file(scanner, tmp_path):
@@ -101,3 +104,48 @@ def test_file_read_error(scanner, tmp_path, monkeypatch):
 
     assert result["risk_level"] == "UNKNOWN"
     assert result["status"] == "FILE_READ_ERROR"
+
+
+# File signature detection tests
+
+def test_valid_pdf_signature(scanner, tmp_path):
+    file_path = tmp_path / "document.pdf"
+    file_path.write_bytes(b"%PDF-1.7 test document")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "LOW"
+    assert result["findings"] == []
+
+
+def test_valid_png_signature(scanner, tmp_path):
+    file_path = tmp_path / "image.png"
+    file_path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"test image")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "LOW"
+    assert result["findings"] == []
+
+
+def test_valid_jpeg_signature(scanner, tmp_path):
+    file_path = tmp_path / "photo.jpg"
+    file_path.write_bytes(b"\xff\xd8\xff" + b"test image")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "LOW"
+    assert result["findings"] == []
+
+
+def test_file_signature_mismatch(scanner, tmp_path):
+    file_path = tmp_path / "fake.pdf"
+    file_path.write_text("This is not a PDF file")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "MEDIUM"
+    assert (
+        "File content does not match its extension"
+        in result["findings"]
+    )

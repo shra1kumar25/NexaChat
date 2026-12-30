@@ -7,20 +7,21 @@ class FileScanner:
 
     def __init__(self):
         self.dangerous_extensions = {
-            ".exe",
-            ".bat",
-            ".cmd",
-            ".scr",
-            ".ps1",
-            ".vbs",
-            ".js",
-            ".jar",
+            ".exe", ".bat", ".cmd", ".scr", ".ps1", ".vbs", ".js", ".jar",
         }
 
         self.max_file_size = 100 * 1024 * 1024
 
-    def scan_file(self, file_path):
+        self.file_signatures = {
+            ".pdf": [b"%PDF-"],
+            ".png": [b"\x89PNG\r\n\x1a\n"],
+            ".jpg": [b"\xff\xd8\xff"],
+            ".jpeg": [b"\xff\xd8\xff"],
+            ".gif": [b"GIF87a", b"GIF89a"],
+            ".exe": [b"MZ"],
+        }
 
+    def scan_file(self, file_path):
         try:
             if not os.path.isfile(file_path):
                 return {
@@ -33,7 +34,6 @@ class FileScanner:
             filename = os.path.basename(file_path)
             extension = os.path.splitext(filename)[1].lower()
             file_size = os.path.getsize(file_path)
-
             findings = []
 
             if extension in self.dangerous_extensions:
@@ -50,10 +50,24 @@ class FileScanner:
                 findings.append("File exceeds 100 MB size limit")
 
             sha256 = hashlib.sha256()
+            first_chunk = b""
 
             with open(file_path, "rb") as file:
+                first_chunk = file.read(8192)
+                sha256.update(first_chunk)
+
                 for chunk in iter(lambda: file.read(8192), b""):
                     sha256.update(chunk)
+
+            expected_signatures = self.file_signatures.get(extension)
+
+            if expected_signatures and not any(
+                first_chunk.startswith(signature)
+                for signature in expected_signatures
+            ):
+                findings.append(
+                    "File content does not match its extension"
+                )
 
             return {
                 "category": "file_security",
@@ -98,7 +112,6 @@ class FileScanner:
 
 
 if __name__ == "__main__":
-
     scanner = FileScanner()
     result = scanner.scan_file("sample.txt")
 
