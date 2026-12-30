@@ -895,7 +895,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         try:
             data = self.read_json()
-        except Exception:
+        except ValueError:
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -1016,7 +1016,7 @@ class ChatHandler(BaseHTTPRequestHandler):
     def register(self):
         try:
             data = self.read_json()
-        except Exception:
+        except ValueError:
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -1067,7 +1067,7 @@ class ChatHandler(BaseHTTPRequestHandler):
     def login(self):
         try:
             data = self.read_json()
-        except Exception:
+        except ValueError:
             self.send_json({"error": "Invalid request"}, 400)
             return
 
