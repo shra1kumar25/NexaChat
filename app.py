@@ -18,6 +18,7 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlparse, parse_qs, unquote
 
 from security.security_engine import SecurityEngine
+from logging_config import app_logger, auth_logger
 
 security_engine = SecurityEngine()
 
@@ -955,6 +956,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
         except Exception:
+            auth_logger.warning("Login failed: invalid request")
             self.send_json({"error": "Invalid request"}, 400)
             return
 
@@ -970,6 +972,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.close()
 
         if not row:
+            auth_logger.warning("Login failed: account not found")
             self.send_json({
                 "error": "Incorrect username or password"
             }, 401)
@@ -999,11 +1002,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 connection.close()
 
         if not password_valid:
+            auth_logger.warning("Login failed: invalid credentials")
             self.send_json({
                 "error": "Incorrect username or password"
             }, 401)
             return
 
+        auth_logger.info("Login authentication successful")
         self.create_session(row["id"], row["username"])
 
     def create_session(self, user_id, username):
@@ -1068,6 +1073,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
             connection.commit()
             connection.close()
+            auth_logger.info("User logout completed")
 
         self.send_json({"success": True}, extra_headers={
             "Set-Cookie": (
@@ -1960,6 +1966,8 @@ if __name__ == "__main__":
         server_side=True
     )
 
+    app_logger.info("NexaChat HTTPS server started on port %s", HTTPS_PORT)
+
     print("NexaChat HTTPS server is running")
     print(f"Open on this computer: https://localhost:{HTTPS_PORT}")
     print(f"Listening on HTTPS port {HTTPS_PORT}")
@@ -1971,3 +1979,4 @@ if __name__ == "__main__":
         print("\nStopping NexaChat...")
     finally:
         server.server_close()
+        app_logger.info("NexaChat HTTPS server stopped")
