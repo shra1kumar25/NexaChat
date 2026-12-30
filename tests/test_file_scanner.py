@@ -1,0 +1,73 @@
+import pytest
+
+from security.file_scanner import FileScanner
+
+
+@pytest.fixture
+def scanner():
+    return FileScanner()
+
+
+def test_normal_file(scanner, tmp_path):
+    file_path = tmp_path / "sample.txt"
+    file_path.write_text("Hello Nexa Shield")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "LOW"
+    assert result["status"] == "NO_SUSPICIOUS_INDICATORS"
+    assert result["findings"] == []
+    assert result["sha256"]
+
+
+def test_executable_file(scanner, tmp_path):
+    file_path = tmp_path / "malware.exe"
+    file_path.write_text("Test executable placeholder")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "MEDIUM"
+    assert "Potentially risky executable file type" in result["findings"]
+
+
+def test_double_extension(scanner, tmp_path):
+    file_path = tmp_path / "invoice.pdf.exe"
+    file_path.write_text("Test executable placeholder")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "MEDIUM"
+    assert any("double file extension" in finding.lower()
+               for finding in result["findings"])
+
+
+def test_missing_file(scanner, tmp_path):
+    file_path = tmp_path / "missing.txt"
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "UNKNOWN"
+    assert result["status"] == "FILE_NOT_FOUND"
+
+
+def test_large_file(scanner, tmp_path):
+    file_path = tmp_path / "large.txt"
+    file_path.write_bytes(b"A" * 1024)
+
+    scanner.max_file_size = 100
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "MEDIUM"
+    assert "File exceeds 100 MB size limit" in result["findings"]
+
+
+def test_empty_file(scanner, tmp_path):
+    file_path = tmp_path / "empty.txt"
+    file_path.write_text("")
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "LOW"
+    assert result["file_size"] == 0
+    assert result["sha256"] 
