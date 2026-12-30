@@ -70,4 +70,34 @@ def test_empty_file(scanner, tmp_path):
 
     assert result["risk_level"] == "LOW"
     assert result["file_size"] == 0
-    assert result["sha256"] 
+    assert result["sha256"]
+
+
+def test_permission_error(scanner, tmp_path, monkeypatch):
+    file_path = tmp_path / "restricted.txt"
+    file_path.write_text("Test content")
+
+    def mock_open(*args, **kwargs):
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr("builtins.open", mock_open)
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "UNKNOWN"
+    assert result["status"] == "FILE_ACCESS_DENIED"
+
+
+def test_file_read_error(scanner, tmp_path, monkeypatch):
+    file_path = tmp_path / "unreadable.txt"
+    file_path.write_text("Test content")
+
+    def mock_open(*args, **kwargs):
+        raise OSError("Read failure")
+
+    monkeypatch.setattr("builtins.open", mock_open)
+
+    result = scanner.scan_file(str(file_path))
+
+    assert result["risk_level"] == "UNKNOWN"
+    assert result["status"] == "FILE_READ_ERROR"
