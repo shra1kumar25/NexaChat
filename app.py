@@ -1158,7 +1158,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             cookie.load(self.headers.get("Cookie", ""))
             token = cookie["nexa_session"].value
-        except Exception:
+        except (CookieError, KeyError):
             token = ""
 
         if token:
@@ -1973,6 +1973,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
             )
         except Exception:
+            app_logger.exception("File upload parsing failed")
             self.send_json({"error": "Invalid upload"}, 400)
             return
 
@@ -2065,6 +2066,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             message_logger.info("File message stored successfully")
 
         except Exception:
+            app_logger.exception("Failed to save uploaded file")
             if os.path.isfile(file_path):
                 os.remove(file_path)
 
