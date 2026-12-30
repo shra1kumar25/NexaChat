@@ -135,11 +135,20 @@ h1{color:var(--accent);margin:0 0 8px}.auth-card p,.small{color:var(--muted)}
     <h3 id="chatTitle">Welcome to NexaChat</h3>
     <div id="chatStatus">Choose someone to start chatting</div>
    </div>
+   <button class="tool-button" id="searchButton"
+           title="Search messages" disabled>🔍</button>
    <button class="tool-button" id="disappearingButton"
            title="Disappearing messages" disabled>⏱</button>
    <button class="tool-button" id="callButton" title="Voice call" disabled>📞</button>
    <button class="tool-button" id="videoCallButton" title="Video call" disabled>📹</button>
   </header>
+  <div id="searchPanel" class="hidden">
+   <input id="messageSearchInput" type="text"
+          placeholder="Search messages...">
+   <button id="messageSearchButton">Search</button>
+   <button id="closeSearchButton">✕</button>
+   <div id="messageSearchResults"></div>
+  </div>
   <div id="messages"></div>
   <div class="composer">
    <div id="replyBar" class="hidden">
@@ -674,7 +683,7 @@ function conversationTitle(info){
 }
 async function openConversation(id,info=null){
  stopTyping();
- currentConversation=Number(id);currentConversationInfo=info||conversationsCache.find(c=>Number(c.id)===Number(id))||{};
+ currentConversation=Number(id);$("searchButton").disabled=false;currentConversationInfo=info||conversationsCache.find(c=>Number(c.id)===Number(id))||{};
  currentOtherUser=currentConversationInfo.is_group?null:{
   id:currentConversationInfo.other_id,username:currentConversationInfo.other_username
  };
@@ -718,6 +727,70 @@ async function pollMessages(){
   }
  }catch(error){console.error(error)}
 }
+
+
+async function searchMessages(){
+ if(currentConversation===null)return;
+
+ const query=$("messageSearchInput").value.trim();
+ if(!query)return;
+
+ const results=$("messageSearchResults");
+ results.textContent="Searching...";
+
+ try{
+  const data=await api(
+   "/api/messages/search?conversation_id="+
+   encodeURIComponent(currentConversation)+
+   "&q="+encodeURIComponent(query)
+  );
+
+  results.innerHTML="";
+  const messages=data.results||[];
+
+  if(!messages.length){
+   results.textContent="No matching messages found.";
+   return;
+  }
+
+  messages.forEach(message=>{
+   const item=document.createElement("div");
+   item.className="message-search-result";
+
+   const sender=document.createElement("strong");
+   sender.textContent=message.sender+" · ";
+
+   const content=document.createElement("span");
+   content.textContent=message.message;
+
+   const time=document.createElement("small");
+   time.textContent=message.time;
+
+   item.append(sender,content,time);
+   results.appendChild(item);
+  });
+ }catch(error){
+  results.textContent="Search failed: "+error.message;
+ }
+}
+
+$("searchButton").addEventListener("click",()=>{
+ $("searchPanel").classList.toggle("hidden");
+ if(!$("searchPanel").classList.contains("hidden")){
+  $("messageSearchInput").focus();
+ }
+});
+
+$("closeSearchButton").addEventListener("click",()=>{
+ $("searchPanel").classList.add("hidden");
+ $("messageSearchResults").innerHTML="";
+});
+
+$("messageSearchButton").addEventListener("click",searchMessages);
+
+$("messageSearchInput").addEventListener("keydown",event=>{
+ if(event.key==="Enter")searchMessages();
+});
 
 function readReceiptText(message){
  const readers=Array.isArray(message.read_by)?message.read_by:[];

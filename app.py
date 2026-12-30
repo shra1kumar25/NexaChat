@@ -630,8 +630,6 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
             
 
-
-
         if path == "/api/conversations/disappearing":
             params = parse_qs(parsed.query)
 
@@ -658,7 +656,59 @@ class ChatHandler(BaseHTTPRequestHandler):
             seconds = setting["disappearing_seconds"] if setting else 0
             self.send_json({"seconds": seconds})
             return
+        if path == "/api/messages/search":
+            params = parse_qs(parsed.query)
 
+            try:
+                conversation_id = int(
+                    params.get("conversation_id", ["0"])[0]
+                )
+            except ValueError:
+                self.send_json({"error": "Invalid conversation"}, 400)
+                return
+
+            query = params.get("q", [""])[0].strip()
+
+            if not query or len(query) > 200:
+                self.send_json({"error": "Invalid search query"}, 400)
+                return
+
+            if not self.is_member(conversation_id, user["id"]):
+                self.send_json({"error": "Conversation not found"}, 404)
+                return
+
+            connection = get_connection()
+
+            rows = connection.execute("""
+                SELECT m.id, m.sender_id,
+                       u.username AS sender,
+                       m.message, m.time, m.edited
+                FROM messages m
+                JOIN users u ON u.id = m.sender_id
+                WHERE m.conversation_id = ?
+                AND m.message LIKE ?
+                AND (m.expires_at IS NULL OR m.expires_at > ?)
+                AND NOT EXISTS (
+                    SELECT 1 FROM hidden_messages h
+                    WHERE h.message_id = m.id
+                    AND h.user_id = ?
+                )
+                ORDER BY m.id DESC
+                LIMIT 100
+            """, (
+                conversation_id,
+                "%" + query + "%",
+                int(time.time()),
+                user["id"]
+            )).fetchall()
+
+            connection.close()
+
+            self.send_json({
+                "results": [dict(row) for row in rows]
+            })
+            return
+        
         if path == "/api/messages":
             params = parse_qs(parsed.query)
 
