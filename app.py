@@ -212,6 +212,11 @@ def initialize_database():
             UNIQUE(conversation_id, user_id)
         );
 
+        CREATE TABLE IF NOT EXISTS conversation_settings (
+            conversation_id INTEGER PRIMARY KEY,
+            disappearing_seconds INTEGER NOT NULL DEFAULT 0
+        );
+            
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conversation_id INTEGER NOT NULL,
@@ -334,6 +339,12 @@ def initialize_database():
             ADD COLUMN security_json TEXT
         """)
 
+    if "expires_at" not in message_columns:
+        cursor.execute("""
+            ALTER TABLE messages
+            ADD COLUMN expires_at INTEGER
+        """)
+
     voice_call_columns = {
         row["name"] for row in cursor.execute(
             "PRAGMA table_info(voice_calls)"
@@ -366,8 +377,6 @@ def initialize_database():
 
     connection.commit()
     connection.close()
-
-
 
 class ChatHandler(BaseHTTPRequestHandler):
 
@@ -613,9 +622,36 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "users": [dict(row) for row in rows]
             })
             return
-        
+            
 
 
+
+        if path == "/api/conversations/disappearing":
+            params = parse_qs(parsed.query)
+
+            try:
+                conversation_id = int(
+                    params.get("conversation_id", ["0"])[0]
+                )
+            except ValueError:
+                self.send_json({"error": "Invalid conversation"}, 400)
+                return
+
+            if not self.is_member(conversation_id, user["id"]):
+                self.send_json({"error": "Conversation not found"}, 404)
+                return
+
+            connection = get_connection()
+            setting = connection.execute("""
+                SELECT disappearing_seconds
+                FROM conversation_settings
+                WHERE conversation_id = ?
+            """, (conversation_id,)).fetchone()
+            connection.close()
+
+            seconds = setting["disappearing_seconds"] if setting else 0
+            self.send_json({"seconds": seconds})
+            return
 
         if path == "/api/messages":
             params = parse_qs(parsed.query)
@@ -636,6 +672,47 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return
 
             connection = get_connection()
+
+            now = int(time.time())
+
+            connection.execute("""
+                DELETE FROM message_reads
+                WHERE message_id IN (
+                    SELECT id FROM messages
+                    WHERE conversation_id = ?
+                    AND expires_at IS NOT NULL
+                    AND expires_at <= ?
+                )
+            """, (conversation_id, now))
+
+            connection.execute("""
+                DELETE FROM message_reactions
+                WHERE message_id IN (
+                    SELECT id FROM messages
+                    WHERE conversation_id = ?
+                    AND expires_at IS NOT NULL
+                    AND expires_at <= ?
+                )
+            """, (conversation_id, now))
+
+            connection.execute("""
+                DELETE FROM hidden_messages
+                WHERE message_id IN (
+                    SELECT id FROM messages
+                    WHERE conversation_id = ?
+                    AND expires_at IS NOT NULL
+                    AND expires_at <= ?
+                )
+            """, (conversation_id, now))
+
+            connection.execute("""
+                DELETE FROM messages
+                WHERE conversation_id = ?
+                AND expires_at IS NOT NULL
+                AND expires_at <= ?
+            """, (conversation_id, now))
+
+            connection.commit()
 
             rows = connection.execute("""
                 SELECT
@@ -820,6 +897,40 @@ class ChatHandler(BaseHTTPRequestHandler):
             data = self.read_json()
         except Exception:
             self.send_json({"error": "Invalid request"}, 400)
+            return
+
+
+        if path == "/api/conversations/disappearing":
+            try:
+                conversation_id = int(data.get("conversation_id"))
+                seconds = int(data.get("seconds"))
+            except (TypeError, ValueError):
+                self.send_json({"error": "Invalid settings"}, 400)
+                return
+
+            if seconds not in (0, 30, 60, 3600, 86400):
+                self.send_json({"error": "Invalid expiry duration"}, 400)
+                return
+
+            if not self.is_member(conversation_id, user["id"]):
+                self.send_json({"error": "Conversation not found"}, 404)
+                return
+
+            connection = get_connection()
+
+            connection.execute("""
+                INSERT INTO conversation_settings
+                (conversation_id, disappearing_seconds)
+                VALUES (?, ?)
+                ON CONFLICT(conversation_id)
+                DO UPDATE SET
+                    disappearing_seconds = excluded.disappearing_seconds
+            """, (conversation_id, seconds))
+
+            connection.commit()
+            connection.close()
+
+            self.send_json({"success": True, "seconds": seconds})
             return
 
         if path == "/api/calls/start":
@@ -1097,13 +1208,13 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         calls = connection.execute("""
             SELECT id, conversation_id, caller_id, receiver_id,
-              status, created_at, updated_at, media_type
+            status, created_at, updated_at, media_type
             FROM voice_calls
             WHERE (caller_id = ? OR receiver_id = ?)
-              AND (
-                  status IN ('ringing', 'accepted')
-                  OR updated_at >= ?
-              )
+            AND (
+                status IN ('ringing', 'accepted')
+                OR updated_at >= ?
+            )
             ORDER BY id DESC
             LIMIT 30
         """, (
@@ -1187,7 +1298,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         existing = connection.execute("""
             SELECT id FROM voice_calls
             WHERE conversation_id = ?
-              AND status IN ('ringing', 'accepted')
+            AND status IN ('ringing', 'accepted')
             LIMIT 1
         """, (conversation_id,)).fetchone()
 
@@ -1202,7 +1313,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         cursor = connection.execute("""
             INSERT INTO voice_calls
             (conversation_id, caller_id, receiver_id, status,
-             created_at, updated_at, media_type)
+            created_at, updated_at, media_type)
             VALUES (?, ?, ?, 'ringing', ?, ?, ?)
         """, (
             conversation_id, user["id"], receiver_id,
@@ -1482,6 +1593,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             "is_group": is_group
         })
 
+
     def create_message(self, user, data):
         try:
             conversation_id = int(data.get("conversation_id"))
@@ -1524,17 +1636,34 @@ class ChatHandler(BaseHTTPRequestHandler):
                 }, 404)
                 return
 
+        setting = connection.execute("""
+            SELECT disappearing_seconds
+            FROM conversation_settings
+            WHERE conversation_id = ?
+        """, (conversation_id,)).fetchone()
+
+        disappearing_seconds = (
+            setting["disappearing_seconds"] if setting else 0
+        )
+
+        expires_at = (
+            int(time.time()) + disappearing_seconds
+            if disappearing_seconds > 0 else None
+        )
+
         cursor = connection.execute("""
             INSERT INTO messages
-            (conversation_id, sender_id, message, time, reply_to, security_json)
-            VALUES (?, ?, ?, ?, ?, ?)
+            (conversation_id, sender_id, message, time,
+            reply_to, security_json, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             conversation_id,
             user["id"],
             message,
             time.strftime("%Y-%m-%d %H:%M:%S"),
             reply_to,
-            security_json
+            security_json,
+            expires_at
         ))
 
         message_id = cursor.lastrowid
@@ -1542,11 +1671,6 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.close()
 
         message_logger.info("Message stored successfully")
-
-        self.send_json({
-            "success": True,
-            "id": message_id
-        })
 
         self.send_json({
             "success": True,
@@ -1606,6 +1730,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
         connection = get_connection()
+            
+        
 
         original = connection.execute("""
             SELECT id, conversation_id, message, file_id
@@ -1666,7 +1792,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.close()
 
         message_logger.info("Message forwarded successfully")
-        
+            
         self.send_json({
             "success": True,
             "id": new_id
@@ -1940,7 +2066,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "error": "Could not save uploaded file"
             }, 500)
             return
-                
+                    
         self.send_json({
             "success": True,
             "file_id": file_id,
