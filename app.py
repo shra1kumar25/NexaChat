@@ -456,6 +456,8 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         except FileNotFoundError:
             self.send_error(404, "index.html not found")
+        except PermissionError:
+            self.send_error(403, "Permission denied")
 
     def do_GET(self):
         parsed = urlparse(self.path)
