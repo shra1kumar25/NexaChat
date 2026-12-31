@@ -220,7 +220,13 @@ def initialize_database():
             conversation_id INTEGER PRIMARY KEY,
             disappearing_seconds INTEGER NOT NULL DEFAULT 0
         );
-            
+
+        CREATE TABLE IF NOT EXISTS hidden_conversations (
+            conversation_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            UNIQUE(conversation_id, user_id)
+        );
+
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             conversation_id INTEGER NOT NULL,
@@ -529,9 +535,14 @@ class ChatHandler(BaseHTTPRequestHandler):
                 JOIN conversation_members mine
                     ON mine.conversation_id = cv.id
                     AND mine.user_id = ?
+                WHERE NOT EXISTS (
+                SELECT 1
+                FROM hidden_conversations hc
+                WHERE hc.conversation_id = cv.id
+                AND hc.user_id = ?
+                )
                 ORDER BY COALESCE(last_time, '') DESC, cv.id DESC
-            """, (user["id"],)).fetchall()
-
+                """, (user["id"], user["id"])).fetchall()
             conversations = []
 
             for row in rows:
@@ -954,7 +965,35 @@ class ChatHandler(BaseHTTPRequestHandler):
         except ValueError:
             self.send_json({"error": "Invalid request"}, 400)
             return
+        if path == "/api/conversations/hide":
+            try:
+                conversation_id = int(data.get("conversation_id"))
+            except (TypeError, ValueError):
+                self.send_json({"error": "Invalid conversation"}, 400)
+                return
 
+            if not self.is_member(conversation_id, user["id"]):
+                self.send_json({"error": "Conversation not found"}, 404)
+                return
+
+            connection = get_connection()
+
+            connection.execute("""
+                INSERT OR IGNORE INTO hidden_conversations
+                (conversation_id, user_id)
+                VALUES (?, ?)
+            """, (conversation_id, user["id"]))
+
+            connection.execute("""
+                DELETE FROM typing_status
+                WHERE conversation_id = ? AND user_id = ?
+            """, (conversation_id, user["id"]))
+
+            connection.commit()
+            connection.close()
+
+            self.send_json({"success": True})
+            return
 
         if path == "/api/conversations/disappearing":
             try:
