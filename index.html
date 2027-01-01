@@ -1764,6 +1764,10 @@ element.appendChild(meta);
  addButton("👍",()=>react(message.id,"👍"));
  addButton("Forward",()=>forwardMessage(message));
  addButton("Hide for me",()=>hideMessage(message.id));
+ addButton(
+  message.is_pinned ? "Unpin" : "Pin",
+  () => togglePinMessage(message)
+);
  if(mine&&!message.file_id&&message.message!=="This message was deleted")addButton("Edit",()=>editMessage(message));
  if(mine)addButton("Delete everyone",()=>deleteEveryone(message.id));
  element.appendChild(actions);
@@ -1819,6 +1823,22 @@ async function editMessage(message){
 async function hideMessage(id){
  try{await api("/api/messages/hide",{method:"POST",body:JSON.stringify({message_id:id})});await loadMessages()}
  catch(error){alert(error.message)}
+}
+async function togglePinMessage(message) {
+    try {
+        const endpoint = message.is_pinned
+            ? "/api/messages/unpin"
+            : "/api/messages/pin";
+
+        await api(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ message_id: message.id })
+        });
+
+        await loadMessages();
+    } catch (error) {
+        alert(error.message);
+    }
 }
 async function deleteEveryone(id){
  if(!confirm("Delete this message for everyone?"))return;

@@ -289,7 +289,14 @@ def initialize_database():
             user_id INTEGER NOT NULL,
             UNIQUE(message_id, user_id)
         );
-
+        
+        CREATE TABLE IF NOT EXISTS pinned_messages (
+            message_id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL,
+            pinned_by INTEGER NOT NULL,
+            pinned_at INTEGER NOT NULL
+        );
+        
         CREATE TABLE IF NOT EXISTS message_reactions (
             message_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -896,6 +903,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                     m.edited,
                     m.reply_to,
                     m.forwarded_from_id,
+                    EXISTS (
+                    SELECT 1 FROM pinned_messages pm
+                    WHERE pm.message_id = m.id
+                    ) AS is_pinned,
                     r.message AS reply_message,
                     ru.username AS reply_sender,
                     r.file_id AS reply_file_id
@@ -1250,7 +1261,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             "/api/messages/edit",
             "/api/messages/delete-everyone",
             "/api/messages/hide",
-            "/api/messages/react"
+            "/api/messages/react",
+            "/api/messages/pin",
+            "/api/messages/unpin"
         ):
             self.message_action(user, path, data)
             return
@@ -2422,6 +2435,28 @@ class ChatHandler(BaseHTTPRequestHandler):
             """, (message_id, user["id"]))
 
             message_logger.info("Message hidden successfully")
+
+        elif path == "/api/messages/pin":
+            connection.execute("""
+                INSERT OR IGNORE INTO pinned_messages
+                (message_id, conversation_id, pinned_by, pinned_at)
+                VALUES (?, ?, ?, ?)
+            """, (
+                message_id,
+                row["conversation_id"],
+                user["id"],
+                int(time.time())
+            ))
+
+            message_logger.info("Message pinned successfully")
+
+        elif path == "/api/messages/unpin":
+            connection.execute("""
+                DELETE FROM pinned_messages
+                WHERE message_id = ?
+            """, (message_id,))
+
+            message_logger.info("Message unpinned successfully")
 
         elif path == "/api/messages/react":
             emoji = str(data.get("emoji", ""))
