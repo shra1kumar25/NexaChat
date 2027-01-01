@@ -276,6 +276,37 @@ input:focus {
   font-weight: 700;
   flex-shrink: 0;
 }
+.profile-photo-preview {
+    width: 100px;
+    height: 100px;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+    margin: 12px 0;
+    border: 2px solid var(--panel2);
+}
+
+.message-sender-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    object-fit: cover;
+    vertical-align: middle;
+}
+
+.message-sender-fallback {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #7669ed, #a99aff);
+    color: white;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+}
 
 .user-name {
   font-weight: 650;
@@ -364,6 +395,21 @@ input:focus {
   font-size: 11px;
   color: var(--muted);
   margin-top: 7px;
+}
+
+.message-sender-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+.message-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .message-actions {
@@ -800,15 +846,23 @@ input:focus {
  <div id="profilePanel" class="hidden" style="padding:20px">
     <h2>Profile Settings</h2>
 
-    <label>First name</label>
-    <input id="firstNameInput" maxlength="50" placeholder="First name">
+    <label>Profile Photo</label>
+<input
+    id="profilePhotoInput"
+    type="file"
+    accept="image/jpeg,image/png,image/webp"
+>
 
-    <label>Last name</label>
-    <input id="lastNameInput" maxlength="50" placeholder="Last name">
+<img
+    id="profilePhotoPreview"
+    class="profile-photo-preview"
+    alt="Profile photo preview"
+    hidden
+>
 
-    <button id="saveProfileButton" class="primary" type="button">
-        Save Profile
-    </button>
+<button id="uploadProfilePhotoButton" type="button">
+    Save Photo
+</button>
     <button id="closeProfileButton" type="button">
      Back to Chat
     </button>
@@ -1075,8 +1129,6 @@ $("profileButton").addEventListener("click", async () => {
 
     try {
         const data = await api("/api/me");
-        $("firstNameInput").value = data.user.first_name || "";
-        $("lastNameInput").value = data.user.last_name || "";
     } catch (error) {
         $("profileMessage").textContent = error.message;
     }
@@ -1085,17 +1137,61 @@ $("closeProfileButton").addEventListener("click", () => {
     $("profilePanel").classList.add("hidden");
 });
 
-$("saveProfileButton").addEventListener("click", async () => {
+$("profilePhotoInput").addEventListener("change", () => {
+    const file = $("profilePhotoInput").files[0];
+    const preview = $("profilePhotoPreview");
+
+    if (!file) return;
+
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+    if (!allowedTypes.includes(file.type)) {
+        $("profileMessage").textContent = "Only JPEG, PNG and WebP images are allowed.";
+        $("profilePhotoInput").value = "";
+        preview.hidden = true;
+        return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+        $("profileMessage").textContent = "Photo must be smaller than 5 MB.";
+        $("profilePhotoInput").value = "";
+        preview.hidden = true;
+        return;
+    }
+
+    preview.src = URL.createObjectURL(file);
+    preview.hidden = false;
+    $("profileMessage").textContent = "Preview your photo before saving.";
+});
+
+$("uploadProfilePhotoButton").addEventListener("click", async () => {
+    const file = $("profilePhotoInput").files[0];
+
+    if (!file) {
+        $("profileMessage").textContent = "Please select a photo first.";
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append("photo", file);
+
     try {
-        await api("/api/profile", {
+        const response = await fetch("/api/profile/photo", {
             method: "POST",
-            body: JSON.stringify({
-                first_name: $("firstNameInput").value,
-                last_name: $("lastNameInput").value
-            })
+            body: formData,
+            credentials: "same-origin"
         });
 
-        $("profileMessage").textContent = "Profile saved successfully!";
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.error || "Photo upload failed");
+        }
+
+        $("profileMessage").textContent = "Profile photo saved successfully!";
+        $("profilePhotoInput").value = "";
+        await loadConversations();
+
     } catch (error) {
         $("profileMessage").textContent = error.message;
     }
@@ -1206,7 +1302,27 @@ async function loadConversations(){
    const isGroup=!!conversation.is_group;
    const title=isGroup?(conversation.name||"Group chat"):(conversation.other_username||"Chat");
    const item=document.createElement("div");item.className="chat-item";
-   const avatar=document.createElement("div");avatar.className="avatar";avatar.textContent=(title||"?")[0].toUpperCase();
+   const fallbackAvatar = document.createElement("div");
+fallbackAvatar.className = "avatar";
+fallbackAvatar.textContent = (title || "?")[0].toUpperCase();
+
+let avatar = fallbackAvatar;
+
+if (!isGroup) {
+    const otherMember = (conversation.members || []).find(
+        member => Number(member.id) === Number(conversation.other_id)
+    );
+
+    if (otherMember?.profile_photo) {
+        const photo = document.createElement("img");
+        photo.className = "avatar";
+        photo.src = "/api/profile-photo/" + encodeURIComponent(otherMember.id);
+        photo.alt = "";
+
+        photo.onerror = () => photo.replaceWith(fallbackAvatar);
+        avatar = photo;
+    }
+}
    const info=document.createElement("div");
    info.innerHTML='<div class="user-name"></div><div class="small"></div>';
    info.querySelector(".user-name").textContent=title;
@@ -1264,7 +1380,31 @@ async function openConversation(id,info=null){
  $("callButton").disabled=!canCall;$("videoCallButton").disabled=!canCall;
  lastMessageId=0;replyTo=null;$("replyBar").classList.add("hidden");$("messages").innerHTML="";
  const title=conversationTitle(currentConversationInfo);
- $("chatTitle").textContent=title;$("chatAvatar").textContent=(title||"N")[0].toUpperCase();
+ $("chatTitle").textContent = title;
+
+const chatAvatar = $("chatAvatar");
+const fallbackChatAvatar = (title || "N")[0].toUpperCase();
+
+chatAvatar.textContent = fallbackChatAvatar;
+chatAvatar.style.backgroundImage = "";
+chatAvatar.style.backgroundSize = "";
+chatAvatar.style.backgroundPosition = "";
+
+if (!currentConversationInfo.is_group) {
+    const otherMember = (currentConversationInfo.members || []).find(
+        member => Number(member.id) === Number(currentConversationInfo.other_id)
+    );
+
+    if (otherMember?.profile_photo) {
+        chatAvatar.style.backgroundImage =
+            `url("/api/profile-photo/${encodeURIComponent(otherMember.id)}")`;
+        chatAvatar.style.backgroundSize = "cover";
+        chatAvatar.style.backgroundPosition = "center";
+        chatAvatar.textContent = "";
+
+        chatAvatar.onerror = null;
+    }
+}
  $("chatStatus").textContent=currentConversationInfo.is_group
   ?(currentConversationInfo.member_count||"")+" group members"
   :"Checking status...";
@@ -1409,9 +1549,33 @@ function renderMessage(message){
   const content=document.createElement("div");content.textContent=message.message;body.appendChild(content);
  }
  element.appendChild(body);
- const meta=document.createElement("div");meta.className="message-meta";
- meta.textContent=(message.sender||(mine?me.username:"User"))+" · "+(message.time||"")+(message.edited?" · edited":"");
- element.appendChild(meta);
+const meta=document.createElement("div");
+meta.className="message-meta";
+
+const senderName=message.sender||(mine?me.username:"User");
+
+const senderAvatar = document.createElement("div");
+senderAvatar.className = "message-sender-fallback";
+senderAvatar.textContent = (senderName || "?").charAt(0).toUpperCase();
+
+if (message.sender_photo) {
+    const photo = document.createElement("img");
+    photo.className = "message-sender-avatar";
+    photo.alt = "";
+    photo.src = "/api/profile-photo/" + encodeURIComponent(message.sender_id);
+
+    photo.onerror = () => photo.replaceWith(senderAvatar);
+
+    meta.appendChild(photo);
+} else {
+    meta.appendChild(senderAvatar);
+}
+
+const senderLabel=document.createElement("span");
+senderLabel.textContent=senderName+" · "+(message.time||"")+(message.edited?" · edited":"");
+meta.appendChild(senderLabel);
+
+element.appendChild(meta);
  if(mine){
   const receipt=document.createElement("div");receipt.className="message-meta";
   receipt.textContent=readReceiptText(message);element.appendChild(receipt);

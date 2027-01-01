@@ -17,8 +17,10 @@ from email.parser import BytesParser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie, CookieError
 from urllib.parse import urlparse, parse_qs, unquote
+from io import BytesIO
 
 from security.security_engine import SecurityEngine
+from PIL import Image, UnidentifiedImageError
 
 security_engine = SecurityEngine()
 
@@ -28,6 +30,10 @@ PORT = 8080
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "nexachat.db")
 UPLOAD_DIR = os.path.join(BASE_DIR, "received_files")
+PROFILE_PHOTO_DIR = os.path.join(BASE_DIR, "profile_photos")
+MAX_PROFILE_PHOTO_SIZE = 5 * 1024 * 1024
+
+os.makedirs(PROFILE_PHOTO_DIR, exist_ok=True)
 HTML_PATH = os.path.join(BASE_DIR, "index.html")
 
 MAX_FILE_SIZE = 100 * 1024 * 1024
@@ -384,6 +390,18 @@ def initialize_database():
             (question,)
         )
 
+    # Add profile photo support to existing profiles.
+    profile_columns = {
+        row["name"] for row in cursor.execute(
+            "PRAGMA table_info(user_profiles)"
+        ).fetchall()
+    }
+
+    if "profile_photo" not in profile_columns:
+        cursor.execute("""
+            ALTER TABLE user_profiles
+            ADD COLUMN profile_photo TEXT
+        """)
 
     connection.commit()
     connection.close()
@@ -490,6 +508,44 @@ class ChatHandler(BaseHTTPRequestHandler):
             }, 401)
             return
 
+        if path.startswith("/api/profile-photo/"):
+            try:
+                photo_user_id = int(path.rsplit("/", 1)[-1])
+            except ValueError:
+                self.send_json({"error": "Invalid user"}, 400)
+                return
+
+            connection = get_connection()
+            row = connection.execute("""
+                SELECT profile_photo
+                FROM user_profiles
+                WHERE user_id = ?
+            """, (photo_user_id,)).fetchone()
+            connection.close()
+
+            if not row or not row["profile_photo"]:
+                self.send_json({"error": "Photo not found"}, 404)
+                return
+
+            photo_name = os.path.basename(row["profile_photo"])
+            photo_path = os.path.join(PROFILE_PHOTO_DIR, photo_name)
+
+            if not os.path.isfile(photo_path):
+                self.send_json({"error": "Photo not found"}, 404)
+                return
+
+            with open(photo_path, "rb") as photo:
+                photo_data = photo.read()
+
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(photo_data)))
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(photo_data)
+            return
+
         if path == "/api/calls/poll":
             self.poll_calls(user, parsed)
             return
@@ -551,9 +607,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                 item["security"] = json.loads(security_json) if security_json else None
 
                 members = connection.execute("""
-                    SELECT u.id, u.username
+                    SELECT
+                        u.id,
+                        u.username,
+                        up.first_name,
+                        up.last_name,
+                        up.profile_photo
                     FROM conversation_members cm
                     JOIN users u ON u.id = cm.user_id
+                    LEFT JOIN user_profiles up ON up.user_id = u.id
                     WHERE cm.conversation_id = ?
                     ORDER BY u.username
                 """, (item["id"],)).fetchall()
@@ -786,6 +848,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     m.id,
                     m.sender_id,
                     u.username AS sender,
+                    up.profile_photo AS sender_photo,
                     m.message,
                     m.file_id,
                     m.security_json,
@@ -798,6 +861,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     r.file_id AS reply_file_id
                 FROM messages m
                 JOIN users u ON u.id = m.sender_id
+                LEFT JOIN user_profiles up ON up.user_id = u.id
                 LEFT JOIN messages r ON r.id = m.reply_to
                 LEFT JOIN users ru ON ru.id = r.sender_id
                 WHERE m.conversation_id = ?
@@ -959,12 +1023,41 @@ class ChatHandler(BaseHTTPRequestHandler):
         if path == "/api/upload":
             self.upload(user)
             return
+        
+        if path == "/api/profile/photo":
+            self.upload_profile_photo(user)
+            return
 
         try:
             data = self.read_json()
         except ValueError:
             self.send_json({"error": "Invalid request"}, 400)
             return
+
+        if path == "/api/profile":
+            first_name = str(data.get("first_name", "")).strip()
+            last_name = str(data.get("last_name", "")).strip()
+
+            if len(first_name) > 50 or len(last_name) > 50:
+                self.send_json({"error": "Names must be 50 characters or less"}, 400)
+                return
+
+            connection = get_connection()
+            connection.execute("""
+                INSERT INTO user_profiles (user_id, first_name, last_name)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id)
+                DO UPDATE SET
+                    first_name = excluded.first_name,
+                    last_name = excluded.last_name
+            """, (user["id"], first_name, last_name))
+
+            connection.commit()
+            connection.close()
+
+            self.send_json({"success": True})
+            return
+        
         if path == "/api/conversations/hide":
             try:
                 conversation_id = int(data.get("conversation_id"))
@@ -2170,6 +2263,124 @@ class ChatHandler(BaseHTTPRequestHandler):
             "filename": filename,
             "message_id": message_id
         })
+    def upload_profile_photo(self, user):
+        content_type = self.headers.get("Content-Type", "")
+
+        if "multipart/form-data" not in content_type:
+            self.send_json({"error": "Expected an image upload"}, 400)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_json({"error": "Invalid upload"}, 400)
+            return
+
+        if length <= 0 or length > MAX_PROFILE_PHOTO_SIZE + 1024 * 1024:
+            self.send_json({
+                "error": "Image must be smaller than 5 MB"
+            }, 400)
+            return
+
+        body = self.rfile.read(length)
+
+        try:
+            form = BytesParser(policy=policy.default).parsebytes(
+                b"Content-Type: " + content_type.encode("utf-8")
+                + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+            )
+        except Exception:
+            self.send_json({"error": "Invalid upload"}, 400)
+            return
+
+        uploaded_file = None
+
+        for part in form.iter_parts():
+            name = part.get_param(
+                "name",
+                header="content-disposition"
+            )
+
+            if name == "photo":
+                uploaded_file = part
+                break
+
+        if uploaded_file is None:
+            self.send_json({"error": "Select a profile photo"}, 400)
+            return
+
+        file_data = uploaded_file.get_payload(decode=True) or b""
+
+        if not file_data or len(file_data) > MAX_PROFILE_PHOTO_SIZE:
+            self.send_json({
+                "error": "Image must be smaller than 5 MB"
+            }, 400)
+            return
+
+        try:
+            image = Image.open(BytesIO(file_data))
+
+            if image.format not in ("JPEG", "PNG", "WEBP"):
+                self.send_json({
+                    "error": "Only JPEG, PNG and WebP images are allowed"
+                }, 400)
+                return
+
+            if image.width * image.height > 20_000_000:
+                self.send_json({"error": "Image dimensions are too large"}, 400)
+                return
+
+            image.verify()
+
+            image = Image.open(BytesIO(file_data))
+            image = image.convert("RGB")
+            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+
+            photo_name = f"{uuid.uuid4()}.jpg"
+            photo_path = os.path.join(PROFILE_PHOTO_DIR, photo_name)
+
+            image.save(photo_path, "JPEG", quality=85, optimize=True)
+
+        except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+            self.send_json({"error": "Invalid or unsupported image"}, 400)
+            return
+
+        try:
+            connection = get_connection()
+
+            old_photo = connection.execute(
+                "SELECT profile_photo FROM user_profiles WHERE user_id = ?",
+                (user["id"],)
+            ).fetchone()
+
+            connection.execute("""
+                INSERT INTO user_profiles (user_id, profile_photo)
+                VALUES (?, ?)
+                ON CONFLICT(user_id)
+                DO UPDATE SET profile_photo = excluded.profile_photo
+            """, (user["id"], photo_name))
+
+            connection.commit()
+            connection.close()
+
+            if old_photo and old_photo["profile_photo"]:
+                old_path = os.path.join(
+                    PROFILE_PHOTO_DIR,
+                    os.path.basename(old_photo["profile_photo"])
+                )
+
+                if os.path.isfile(old_path):
+                    os.remove(old_path)
+
+            self.send_json({"success": True})
+
+        except Exception:
+            app_logger.exception("Profile photo upload failed")
+
+            if os.path.isfile(photo_path):
+                os.remove(photo_path)
+
+            self.send_json({"error": "Could not save profile photo"}, 500)
 
     def log_message(self, format, *args):
         print("%s - %s" % (
