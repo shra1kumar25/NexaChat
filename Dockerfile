@@ -24,13 +24,13 @@ RUN pip install --no-index --find-links=/wheels /wheels/* \
     && rm -rf /wheels \
     && groupadd --gid 1000 nexachat \
     && useradd --uid 1000 --gid 1000 --no-create-home --shell /usr/sbin/nologin nexachat \
-    && mkdir -p /app/received_files /app/certs \
+    && mkdir -p /app/received_files /app/certs /app/logs \
     && chown -R 1000:1000 /app
 
-COPY --chown=1000:1000 app.py index.html ./
+COPY --chown=1000:1000 app.py index.html logging_config.py ./
 COPY --chown=1000:1000 security ./security
 
-RUN chmod -R a=rX /app
+RUN chmod -R u=rwX,go=rX /app
 
 USER 1000:1000
 

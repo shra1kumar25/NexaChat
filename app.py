@@ -9,6 +9,25 @@ import time
 import uuid
 import ssl
 
+from webauthn.helpers import base64url_to_bytes
+from webauthn import (
+    generate_registration_options,
+    verify_registration_response,
+    generate_authentication_options,
+    verify_authentication_response,
+)
+from webauthn.helpers import (
+    options_to_json,
+    parse_registration_credential_json,
+    parse_authentication_credential_json,
+)
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    ResidentKeyRequirement,
+    UserVerificationRequirement,
+)
+from webauthn.helpers import bytes_to_base64url
+
 from logging_config import app_logger, auth_logger, message_logger
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -26,6 +45,9 @@ security_engine = SecurityEngine()
 
 HOST = "0.0.0.0"
 PORT = 8080
+WEBAUTHN_RP_ID = "localhost"
+WEBAUTHN_RP_NAME = "NexaChat"
+WEBAUTHN_ORIGIN = "https://localhost:8444"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "nexachat.db")
@@ -171,7 +193,7 @@ def initialize_database():
         if "user_id" not in columns:
             cursor.execute(
                 "ALTER TABLE message_reactions RENAME TO legacy_message_reactions"
-            )
+       );
 
     cursor.executescript("""
         CREATE TABLE IF NOT EXISTS users (
@@ -187,7 +209,25 @@ def initialize_database():
             user_id INTEGER NOT NULL,
             expires_at INTEGER NOT NULL
         );
-                CREATE TABLE IF NOT EXISTS user_profiles (
+
+        CREATE TABLE IF NOT EXISTS passkeys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            credential_id TEXT UNIQUE NOT NULL,
+            public_key BLOB NOT NULL,
+            sign_count INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+                CREATE TABLE IF NOT EXISTS webauthn_challenges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            challenge TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id)
+        );
+            CREATE TABLE IF NOT EXISTS user_profiles (
             user_id INTEGER PRIMARY KEY,
             email TEXT UNIQUE,
             first_name TEXT,
@@ -991,6 +1031,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.login()
             return
 
+        if path == "/api/passkey/login/begin":
+            self.passkey_login_begin()
+            return
+
+        if path == "/api/passkey/login/finish":
+            self.passkey_login_finish()
+            return
+
         if path == "/api/logout":
             self.logout()
             return
@@ -1002,6 +1050,14 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "success": False,
                 "error": "Please log in"
             }, 401)
+            return
+        
+        if path == "/api/passkey/register/begin":
+            self.passkey_register_begin(user)
+            return
+
+        if path == "/api/passkey/register/finish":
+            self.passkey_register_finish(user)
             return
 
         if path == "/api/presence":
@@ -1250,7 +1306,287 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
 
         connection.close()
+
+    
+    def passkey_register_begin(self, user):
+        connection = get_connection()
+
+        try:
+            connection.execute("""
+                DELETE FROM webauthn_challenges
+                WHERE expires_at <= ?
+            """, (int(time.time()),))
+
+            options = generate_registration_options(
+                rp_id=WEBAUTHN_RP_ID,
+                rp_name=WEBAUTHN_RP_NAME,
+                user_id=str(user["id"]).encode("utf-8"),
+                user_name=user["username"],
+                user_display_name=user["username"],
+                authenticator_selection=AuthenticatorSelectionCriteria(
+                    resident_key=ResidentKeyRequirement.REQUIRED,
+                    user_verification=UserVerificationRequirement.PREFERRED
+                )
+            )
+
+            challenge = bytes_to_base64url(options.challenge)
+
+            connection.execute("""
+                DELETE FROM webauthn_challenges
+                WHERE user_id = ? AND purpose = ?
+            """, (user["id"], "registration"))
+
+            connection.execute("""
+                INSERT INTO webauthn_challenges
+                (user_id, challenge, purpose, expires_at)
+                VALUES (?, ?, ?, ?)
+            """, (
+                user["id"],
+                challenge,
+                "registration",
+                int(time.time()) + 300
+            ))
+
+            connection.commit()
+
+            self.send_json({
+                "success": True,
+                "options": json.loads(options_to_json(options))
+            })
+
+        finally:
+            connection.close()
+
+    def passkey_register_finish(self, user):
+        try:
+            data = self.read_json()
+            credential_data = data.get("credential")
+
+            if not isinstance(credential_data, dict):
+                self.send_json({"error": "Invalid credential"}, 400)
+                return
+
+            connection = get_connection()
+
+            try:
+                challenge_row = connection.execute("""
+                    SELECT id, challenge
+                    FROM webauthn_challenges
+                    WHERE user_id = ?
+                    AND purpose = ?
+                    AND expires_at > ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                """, (
+                    user["id"],
+                    "registration",
+                    int(time.time())
+                )).fetchone()
+
+                if not challenge_row:
+                    self.send_json({
+                        "error": "Registration challenge expired"
+                    }, 400)
+                    return
+
+                connection.execute(
+                    "DELETE FROM webauthn_challenges WHERE id = ?",
+                    (challenge_row["id"],)
+                )
+                connection.commit()
+
+                credential = parse_registration_credential_json(
+                    credential_data
+                )
+
+                verification = verify_registration_response(
+                    credential=credential,
+                    expected_challenge=base64url_to_bytes(
+                        challenge_row["challenge"]
+                    ),
+                    expected_rp_id=WEBAUTHN_RP_ID,
+                    expected_origin=WEBAUTHN_ORIGIN
+                )
+
+                credential_id = bytes_to_base64url(
+                    verification.credential_id
+                )
+
+                connection.execute("""
+                    INSERT INTO passkeys
+                    (user_id, credential_id, public_key,
+                     sign_count, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (
+                    user["id"],
+                    credential_id,
+                    verification.credential_public_key,
+                    verification.sign_count,
+                    int(time.time())
+                ))
+
+                connection.commit()
+
+                self.send_json({
+                    "success": True,
+                    "message": "Passkey registered successfully"
+                })
+
+            finally:
+                connection.close()
+
+        except sqlite3.IntegrityError:
+            self.send_json({
+                "error": "This passkey is already registered"
+            }, 409)
+
+        except Exception:
+            self.send_json({
+                "error": "Passkey registration verification failed"
+            }, 400)
+
+
+    
         self.create_session(user_id, username)
+
+    def passkey_login_begin(self):
+        connection = get_connection()
+
+        try:
+            now = int(time.time())
+
+            connection.execute("""
+                DELETE FROM webauthn_challenges
+                WHERE expires_at <= ?
+            """, (now,))
+
+            options = generate_authentication_options(
+                rp_id=WEBAUTHN_RP_ID,
+                user_verification=UserVerificationRequirement.PREFERRED
+            )
+
+            challenge = bytes_to_base64url(options.challenge)
+
+            cursor = connection.execute("""
+                INSERT INTO webauthn_challenges
+                (user_id, challenge, purpose, expires_at)
+                VALUES (NULL, ?, ?, ?)
+            """, (
+                challenge,
+                "login",
+                now + 300
+            ))
+
+            connection.commit()
+
+            self.send_json({
+                "success": True,
+                "challenge_id": cursor.lastrowid,
+                "options": json.loads(options_to_json(options))
+            })
+
+        finally:
+            connection.close()
+
+    def passkey_login_finish(self):
+        try:
+            data = self.read_json()
+            credential_data = data.get("credential")
+            challenge_id = data.get("challenge_id")
+
+            if (
+                not isinstance(credential_data, dict)
+                or not isinstance(challenge_id, int)
+                or isinstance(challenge_id, bool)
+            ):
+                self.send_json({"error": "Invalid request"}, 400)
+                return
+
+            credential = parse_authentication_credential_json(
+                credential_data
+            )
+
+            credential_id = bytes_to_base64url(credential.raw_id)
+
+            connection = get_connection()
+
+            try:
+                challenge_row = connection.execute("""
+                    SELECT id, challenge
+                    FROM webauthn_challenges
+                    WHERE id = ?
+                    AND purpose = ?
+                    AND user_id IS NULL
+                    AND expires_at > ?
+                """, (
+                    challenge_id,
+                    "login",
+                    int(time.time())
+                )).fetchone()
+
+                if not challenge_row:
+                    self.send_json({
+                        "error": "Login challenge expired or invalid"
+                    }, 400)
+                    return
+
+                connection.execute("""
+                    DELETE FROM webauthn_challenges
+                    WHERE id = ?
+                """, (challenge_id,))
+                connection.commit()
+
+                passkey = connection.execute("""
+                    SELECT
+                        passkeys.user_id,
+                        passkeys.public_key,
+                        passkeys.sign_count,
+                        users.username
+                    FROM passkeys
+                    JOIN users ON users.id = passkeys.user_id
+                    WHERE passkeys.credential_id = ?
+                """, (credential_id,)).fetchone()
+
+                if not passkey:
+                    self.send_json({
+                        "error": "Passkey not recognized"
+                    }, 401)
+                    return
+
+                verification = verify_authentication_response(
+                    credential=credential,
+                    expected_challenge=base64url_to_bytes(
+                        challenge_row["challenge"]
+                    ),
+                    expected_rp_id=WEBAUTHN_RP_ID,
+                    expected_origin=WEBAUTHN_ORIGIN,
+                    credential_public_key=passkey["public_key"],
+                    credential_current_sign_count=passkey["sign_count"]
+                )
+
+                connection.execute("""
+                    UPDATE passkeys
+                    SET sign_count = ?
+                    WHERE credential_id = ?
+                """, (
+                    verification.new_sign_count,
+                    credential_id
+                ))
+
+                connection.commit()
+
+                user_id = passkey["user_id"]
+                username = passkey["username"]
+
+            finally:
+                connection.close()
+
+            self.create_session(user_id, username)
+
+        except Exception:
+            self.send_json({
+                "error": "Passkey authentication failed"
+            }, 401)
 
     def login(self):
         try:

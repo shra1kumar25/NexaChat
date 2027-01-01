@@ -784,6 +784,12 @@ input:focus {
    <input id="registerPassword" type="password" placeholder="Choose a password" autocomplete="new-password" required>
    <button class="primary" type="submit">Create account</button>
   </form>
+  <button
+    class="primary"
+    id="passkeyLoginButton"
+    type="button">
+    Login with Passkey
+</button>
   <div class="switch" id="authSwitch">Create a new account</div>
   <div class="error" id="authError"></div>
  </div>
@@ -863,6 +869,11 @@ input:focus {
 <button id="uploadProfilePhotoButton" type="button">
     Save Photo
 </button>
+<button id="registerPasskeyButton" type="button">
+    Register Passkey
+</button>
+
+<div id="passkeyMessage"></div>
     <button id="closeProfileButton" type="button">
      Back to Chat
     </button>
@@ -1115,6 +1126,165 @@ async function pollCalls(){
  }catch(error){console.error("Call polling error:",error)}
  finally{callPollBusy=false}
 }
+function base64urlToBuffer(value) {
+    const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = atob(padded);
+
+    return Uint8Array.from(
+        binary,
+        char => char.charCodeAt(0)
+    );
+}
+
+function bufferToBase64url(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+
+    bytes.forEach(byte => {
+        binary += String.fromCharCode(byte);
+    });
+
+    return btoa(binary)
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/g, "");
+  }
+function preparePasskeyOptions(options) {
+    options.challenge = base64urlToBuffer(options.challenge);
+
+    if (options.user?.id) {
+        options.user.id = base64urlToBuffer(options.user.id);
+    }
+
+    if (options.allowCredentials) {
+        options.allowCredentials.forEach(item => {
+            item.id = base64urlToBuffer(item.id);
+        });
+    }
+
+    if (options.excludeCredentials) {
+        options.excludeCredentials.forEach(item => {
+            item.id = base64urlToBuffer(item.id);
+        });
+    }
+
+    return options;
+}
+function serializeRegistrationCredential(credential) {
+    return {
+        id: credential.id,
+        rawId: bufferToBase64url(credential.rawId),
+        type: credential.type,
+        authenticatorAttachment: credential.authenticatorAttachment,
+        response: {
+            attestationObject: bufferToBase64url(
+                credential.response.attestationObject
+            ),
+            clientDataJSON: bufferToBase64url(
+                credential.response.clientDataJSON
+            )
+        },
+        clientExtensionResults: credential.getClientExtensionResults()
+    };
+}
+
+function serializeAuthenticationCredential(credential) {
+    return {
+        id: credential.id,
+        rawId: bufferToBase64url(credential.rawId),
+        type: credential.type,
+        authenticatorAttachment: credential.authenticatorAttachment,
+        response: {
+            authenticatorData: bufferToBase64url(
+                credential.response.authenticatorData
+            ),
+            clientDataJSON: bufferToBase64url(
+                credential.response.clientDataJSON
+            ),
+            signature: bufferToBase64url(
+                credential.response.signature
+            ),
+            userHandle: credential.response.userHandle
+                ? bufferToBase64url(credential.response.userHandle)
+                : null
+        },
+        clientExtensionResults: credential.getClientExtensionResults()
+    };
+}
+
+$("passkeyLoginButton").addEventListener("click", async () => {
+    try {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            throw new Error("Passkeys are not supported by this browser.");
+        }
+
+        const result = await api("/api/passkey/login/begin", {
+            method: "POST"
+        });
+
+        const options = preparePasskeyOptions(result.options);
+
+        const credential = await navigator.credentials.get({
+            publicKey: options
+        });
+
+        if (!credential) {
+            throw new Error("Passkey authentication was cancelled.");
+        }
+
+        await api("/api/passkey/login/finish", {
+            method: "POST",
+            body: JSON.stringify({
+                challenge_id: result.challenge_id,
+                credential: serializeAuthenticationCredential(credential)
+            })
+        });
+
+        await startApp();
+
+    } catch (error) {
+        showError(error.message);
+    }
+});
+
+$("registerPasskeyButton").addEventListener("click", async () => {
+    const message = $("passkeyMessage");
+    message.textContent = "";
+
+    try {
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+            throw new Error("Passkeys are not supported by this browser.");
+        }
+
+        const result = await api("/api/passkey/register/begin", {
+            method: "POST"
+        });
+
+        const options = preparePasskeyOptions(result.options);
+
+        const credential = await navigator.credentials.create({
+            publicKey: options
+        });
+
+        if (!credential) {
+            throw new Error("Passkey registration was cancelled.");
+        }
+
+        await api("/api/passkey/register/finish", {
+            method: "POST",
+            body: JSON.stringify({
+                credential: serializeRegistrationCredential(credential)
+            })
+        });
+
+        message.textContent = "Passkey registered successfully.";
+
+    } catch (error) {
+        message.textContent = error.message;
+    }
+});
+
 $("callButton").addEventListener("click",()=>startVoiceCall(false));
 $("videoCallButton").addEventListener("click",()=>startVoiceCall(true));
 $("acceptCallButton").addEventListener("click",acceptVoiceCall);
@@ -1199,7 +1369,8 @@ $("uploadProfilePhotoButton").addEventListener("click", async () => {
 $("authSwitch").addEventListener("click",()=>{
  const registering=$("registerForm").classList.contains("hidden");
  $("loginForm").classList.toggle("hidden",registering);
- $("registerForm").classList.toggle("hidden",!registering); 
+ $("registerForm").classList.toggle("hidden",!registering);
+ $("passkeyLoginButton").classList.toggle("hidden", registering); 
  $("authSwitch").textContent=registering?"Already have an account? Log in":"Create a new account";
  showError("");
 });
