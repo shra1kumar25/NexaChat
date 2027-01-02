@@ -296,6 +296,13 @@ def initialize_database():
             pinned_by INTEGER NOT NULL,
             pinned_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS starred_messages (
+            message_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            starred_at INTEGER NOT NULL,
+            PRIMARY KEY (message_id, user_id)
+        );
         
         CREATE TABLE IF NOT EXISTS message_reactions (
             message_id INTEGER NOT NULL,
@@ -335,6 +342,34 @@ def initialize_database():
             created_at INTEGER NOT NULL
         );
 
+                 CREATE TABLE IF NOT EXISTS group_calls (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            conversation_id INTEGER NOT NULL,
+            initiator_id INTEGER NOT NULL,
+            media_type TEXT NOT NULL DEFAULT 'video',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS group_call_participants (
+            call_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'invited',
+            joined_at INTEGER,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (call_id, user_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS group_call_signals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            call_id INTEGER NOT NULL,
+            sender_id INTEGER NOT NULL,
+            receiver_id INTEGER NOT NULL,
+            signal TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS message_reads (
             message_id INTEGER NOT NULL,
             user_id INTEGER NOT NULL,
@@ -359,6 +394,15 @@ def initialize_database():
 
         CREATE INDEX IF NOT EXISTS idx_voice_signals_receiver
         ON voice_signals(receiver_id, id);
+
+        CREATE INDEX IF NOT EXISTS idx_group_calls_conversation
+        ON group_calls(conversation_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_group_call_participants_user
+        ON group_call_participants(user_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_group_call_signals_receiver
+        ON group_call_signals(receiver_id, id);
 
         CREATE INDEX IF NOT EXISTS idx_message_reads_message
         ON message_reads(message_id);
@@ -595,6 +639,10 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         if path == "/api/calls/poll":
             self.poll_calls(user, parsed)
+            return
+
+        if path == "/api/group-calls/poll":
+            self.poll_group_calls(user, parsed)
             return
 
         if path == "/api/users":
@@ -907,6 +955,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                     SELECT 1 FROM pinned_messages pm
                     WHERE pm.message_id = m.id
                     ) AS is_pinned,
+                    EXISTS (
+                    SELECT 1 FROM starred_messages sm
+                    WHERE sm.message_id = m.id
+                    AND sm.user_id = ?
+                    ) AS is_starred,
                     r.message AS reply_message,
                     ru.username AS reply_sender,
                     r.file_id AS reply_file_id
@@ -924,6 +977,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 )
                 ORDER BY m.id ASC
             """, (
+                user["id"],
                 conversation_id,
                 after,
                 user["id"]
@@ -1200,6 +1254,18 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_call_signal(user, data)
             return
 
+        if path == "/api/group-calls/start":
+            self.start_group_call(user, data)
+            return
+
+        if path == "/api/group-calls/respond":
+            self.respond_group_call(user, data)
+            return
+
+        if path == "/api/group-calls/signal":
+            self.send_group_call_signal(user, data)
+            return
+        
         if path == "/api/typing":
             try:
                 conversation_id = int(data.get("conversation_id"))
@@ -1263,7 +1329,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             "/api/messages/hide",
             "/api/messages/react",
             "/api/messages/pin",
-            "/api/messages/unpin"
+            "/api/messages/unpin",
+            "/api/messages/star",
+            "/api/messages/unstar"
         ):
             self.message_action(user, path, data)
             return
@@ -1791,6 +1859,80 @@ class ChatHandler(BaseHTTPRequestHandler):
             )
         })
 
+    def poll_group_calls(self, user, parsed):
+        try:
+            after = int(parse_qs(parsed.query).get("after", ["0"])[0])
+            after = max(0, after)
+        except (TypeError, ValueError):
+            self.send_json({"error": "Invalid signal cursor"}, 400)
+            return
+
+        now = int(time.time())
+        connection = get_connection()
+
+        calls = connection.execute("""
+            SELECT gc.*
+            FROM group_calls gc
+            JOIN group_call_participants gp
+                ON gp.call_id = gc.id
+            WHERE gp.user_id = ?
+            AND (
+                gc.status = 'active'
+                OR gc.updated_at >= ?
+            )
+            ORDER BY gc.id DESC
+            LIMIT 30
+        """, (
+            user["id"],
+            now - CALL_HISTORY_SECONDS
+        )).fetchall()
+
+        call_list = []
+
+        for call in calls:
+            participants = connection.execute("""
+                SELECT user_id, status, joined_at
+                FROM group_call_participants
+                WHERE call_id = ?
+            """, (call["id"],)).fetchall()
+
+            item = dict(call)
+            item["participants"] = [
+                dict(participant) for participant in participants
+            ]
+            call_list.append(item)
+
+        signals = connection.execute("""
+            SELECT id, call_id, sender_id, signal
+            FROM group_call_signals
+            WHERE receiver_id = ? AND id > ?
+            ORDER BY id ASC
+            LIMIT 100
+        """, (user["id"], after)).fetchall()
+
+        connection.close()
+
+        signal_list = []
+
+        for row in signals:
+            item = dict(row)
+
+            try:
+                item["signal"] = json.loads(item["signal"])
+            except (ValueError, TypeError):
+                continue
+
+            signal_list.append(item)
+
+        self.send_json({
+            "success": True,
+            "calls": call_list,
+            "signals": signal_list,
+            "next_signal_id": (
+                signal_list[-1]["id"] if signal_list else after
+            )
+        })
+
     def start_call(self, user, data):
         try:
             conversation_id = int(data.get("conversation_id"))
@@ -2007,6 +2149,289 @@ class ChatHandler(BaseHTTPRequestHandler):
         connection.close()
 
         self.send_json({"success": True})
+
+    def send_group_call_signal(self, user, data):
+        try:
+            call_id = int(data.get("call_id"))
+            receiver_id = int(data.get("receiver_id"))
+        except (TypeError, ValueError):
+            self.send_json({"error": "Invalid call or receiver"}, 400)
+            return
+
+        signal = data.get("signal")
+
+        if not isinstance(signal, dict):
+            self.send_json({"error": "Invalid signal"}, 400)
+            return
+
+        if signal.get("type") not in ALLOWED_SIGNAL_TYPES:
+            self.send_json({"error": "Unsupported signal type"}, 400)
+            return
+
+        try:
+            signal_json = json.dumps(signal, separators=(",", ":"))
+        except (TypeError, ValueError):
+            self.send_json({"error": "Invalid signal data"}, 400)
+            return
+
+        if len(signal_json.encode("utf-8")) > MAX_SIGNAL_SIZE:
+            self.send_json({"error": "Signal is too large"}, 413)
+            return
+
+        connection = get_connection()
+
+        call = connection.execute("""
+            SELECT status FROM group_calls WHERE id = ?
+        """, (call_id,)).fetchone()
+
+        if not call or call["status"] != "active":
+            connection.close()
+            self.send_json({"error": "Group call is not active"}, 404)
+            return
+
+        participants = connection.execute("""
+            SELECT user_id
+            FROM group_call_participants
+            WHERE call_id = ?
+            AND user_id IN (?, ?)
+            AND status = 'joined'
+        """, (call_id, user["id"], receiver_id)).fetchall()
+
+        participant_ids = {row["user_id"] for row in participants}
+
+        if user["id"] not in participant_ids or receiver_id not in participant_ids:
+            connection.close()
+            self.send_json({
+                "error": "Both users must be active call participants"
+            }, 403)
+            return
+
+        if receiver_id == user["id"]:
+            connection.close()
+            self.send_json({"error": "Invalid receiver"}, 400)
+            return
+
+        connection.execute("""
+            INSERT INTO group_call_signals (
+                call_id, sender_id, receiver_id, signal, created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            call_id, user["id"], receiver_id,
+            signal_json, int(time.time())
+        ))
+
+        connection.commit()
+        connection.close()
+
+        self.send_json({"success": True})
+
+    def start_group_call(self, user, data):
+        try:
+            conversation_id = int(data.get("conversation_id"))
+        except (TypeError, ValueError):
+            self.send_json({"error": "Invalid conversation"}, 400)
+            return
+
+        connection = get_connection()
+
+        conversation = connection.execute("""
+            SELECT id, is_group
+            FROM conversations
+            WHERE id = ?
+        """, (conversation_id,)).fetchone()
+
+        if not conversation or not conversation["is_group"]:
+            connection.close()
+            self.send_json({"error": "Group not found"}, 404)
+            return
+
+        members = connection.execute("""
+            SELECT user_id
+            FROM conversation_members
+            WHERE conversation_id = ?
+        """, (conversation_id,)).fetchall()
+
+        member_ids = [row["user_id"] for row in members]
+
+        if user["id"] not in member_ids:
+            connection.close()
+            self.send_json({"error": "Not a group member"}, 403)
+            return
+
+        existing = connection.execute("""
+            SELECT id FROM group_calls
+            WHERE conversation_id = ?
+            AND status = 'active'
+            LIMIT 1
+        """, (conversation_id,)).fetchone()
+
+        if existing:
+            connection.close()
+            self.send_json({
+                "error": "A group call is already active",
+                "call_id": existing["id"]
+            }, 409)
+            return
+
+        now = int(time.time())
+
+        cursor = connection.execute("""
+            INSERT INTO group_calls (
+                conversation_id, initiator_id, media_type,
+                status, created_at, updated_at
+            )
+            VALUES (?, ?, 'video', 'active', ?, ?)
+        """, (conversation_id, user["id"], now, now))
+
+        call_id = cursor.lastrowid
+
+        for member_id in member_ids:
+            connection.execute("""
+                INSERT INTO group_call_participants (
+                    call_id, user_id, status, joined_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                call_id,
+                member_id,
+                "joined" if member_id == user["id"] else "invited",
+                now if member_id == user["id"] else None,
+                now
+            ))
+
+        connection.commit()
+        connection.close()
+
+        self.send_json({
+            "success": True,
+            "call_id": call_id,
+            "conversation_id": conversation_id,
+            "status": "active",
+            "max_participants": 5
+        })
+
+    def respond_group_call(self, user, data):
+        try:
+            call_id = int(data.get("call_id"))
+        except (TypeError, ValueError):
+            self.send_json({"error": "Invalid call"}, 400)
+            return
+
+        action = str(data.get("action", "")).lower()
+
+        if action not in ("accept", "reject", "leave", "end"):
+            self.send_json({"error": "Invalid call action"}, 400)
+            return
+
+        connection = get_connection()
+
+        connection.execute("BEGIN IMMEDIATE")
+
+        call = connection.execute("""
+            SELECT * FROM group_calls WHERE id = ?
+        """, (call_id,)).fetchone()
+
+        if not call:
+            connection.close()
+            self.send_json({"error": "Group call not found"}, 404)
+            return
+
+        participant = connection.execute("""
+            SELECT status, joined_at FROM group_call_participants
+            WHERE call_id = ? AND user_id = ?
+        """, (call_id, user["id"])).fetchone()
+
+        if not participant:
+            connection.close()
+            self.send_json({"error": "Not invited to this call"}, 403)
+            return
+
+        if call["status"] != "active":
+            connection.close()
+            self.send_json({"error": "Group call has ended"}, 409)
+            return
+
+        now = int(time.time())
+
+        if action == "accept":
+            if participant["status"] != "invited":
+                connection.close()
+                self.send_json({"error": "Invitation is no longer active"}, 409)
+                return
+
+            count = connection.execute("""
+                SELECT COUNT(*) AS total
+                FROM group_call_participants
+                WHERE call_id = ? AND status = 'joined'
+            """, (call_id,)).fetchone()["total"]
+
+            if count >= 5:
+                connection.close()
+                self.send_json({"error": "Group call is full"}, 409)
+                return
+
+            new_status = "joined"
+
+        elif action == "reject":
+            if participant["status"] != "invited":
+                connection.close()
+                self.send_json({"error": "Invitation is no longer active"}, 409)
+                return
+
+            new_status = "declined"
+
+        elif action == "leave":
+            if participant["status"] != "joined":
+                connection.close()
+                self.send_json({"error": "You are not in this call"}, 409)
+                return
+
+            new_status = "left"
+
+        else:
+            if user["id"] != call["initiator_id"]:
+                connection.close()
+                self.send_json({
+                    "error": "Only the call initiator can end the group call"
+                }, 403)
+                return
+
+            connection.execute("""
+                UPDATE group_calls
+                SET status = 'ended', updated_at = ?
+                WHERE id = ?
+            """, (now, call_id))
+
+            connection.execute("""
+                UPDATE group_call_participants
+                SET status = 'left', updated_at = ?
+                WHERE call_id = ?
+            """, (now, call_id))
+
+            new_status = "ended"
+
+        if action != "end":
+            connection.execute("""
+                UPDATE group_call_participants
+                SET status = ?, joined_at = ?, updated_at = ?
+                WHERE call_id = ? AND user_id = ?
+            """, (
+                new_status,
+                now if action == "accept" else participant["joined_at"],
+                now,
+                call_id,
+                user["id"]
+            ))
+
+        connection.commit()
+        connection.close()
+
+        self.send_json({
+            "success": True,
+            "call_id": call_id,
+            "status": new_status
+        })
 
     def create_conversation(self, user, data):
         raw_ids = data.get("user_ids")
@@ -2458,7 +2883,26 @@ class ChatHandler(BaseHTTPRequestHandler):
 
             message_logger.info("Message unpinned successfully")
 
-        elif path == "/api/messages/react":
+        elif path == "/api/messages/star":
+            connection.execute("""
+                INSERT OR IGNORE INTO starred_messages
+                (message_id, user_id, starred_at)
+                VALUES (?, ?, ?)
+            """, (
+                message_id,
+                user["id"],
+                int(time.time())
+            ))
+
+            message_logger.info("Message starred successfully")
+
+        elif path == "/api/messages/unstar":
+            connection.execute("""
+                DELETE FROM starred_messages
+                WHERE message_id = ? AND user_id = ?
+            """, (message_id, user["id"]))
+
+            message_logger.info("Message unstarred successfully")
             emoji = str(data.get("emoji", ""))
 
             if emoji not in ALLOWED_REACTIONS:

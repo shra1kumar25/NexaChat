@@ -124,6 +124,27 @@ input:focus {
   box-shadow: 0 0 0 3px rgba(101, 88, 232, .1);
 }
 
+.password-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.password-wrapper input {
+  padding-right: 48px;
+}
+
+.password-toggle {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--muted);
+  padding: 5px;
+}
+
 .primary {
   background: var(--accent);
   color: white;
@@ -637,6 +658,48 @@ input:focus {
   border-radius: 8px;
 }
 
+#groupVideoContainer {
+  width: 100%;
+  margin: 15px 0;
+}
+
+#groupVideoGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.group-video-tile {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: #111;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.group-video-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.group-video-name {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  color: white;
+  background: rgba(0, 0, 0, 0.65);
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  #groupVideoGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .group-member {
   display: flex;
   align-items: center;
@@ -776,12 +839,18 @@ input:focus {
   <h1>NexaChat</h1><p>Connect privately on your local network.</p>
   <form id="loginForm">
    <input id="loginUsername" placeholder="Username" autocomplete="username" required>
-   <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
+   <div class="password-wrapper">
+  <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button type="button" class="password-toggle" onclick="togglePassword('loginPassword', this)">👁</button>
+</div>
    <button class="primary" type="submit">Log in</button>
   </form>
   <form id="registerForm" class="hidden">
    <input id="registerUsername" placeholder="Choose a username" autocomplete="username" required>
-   <input id="registerPassword" type="password" placeholder="Choose a password" autocomplete="new-password" required>
+   <div class="password-wrapper">
+  <input id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button type="button" class="password-toggle" onclick="togglePassword('loginPassword', this)">👁</button>
+</div>
    <button class="primary" type="submit">Create account</button>
   </form>
   <button
@@ -888,6 +957,9 @@ input:focus {
     <video id="remoteVideo" autoplay playsinline></video>
     <video id="localVideo" autoplay muted playsinline></video>
    </div>
+  <div id="groupVideoContainer" class="hidden">
+    <div id="groupVideoGrid"></div>
+   </div>
    <div class="call-actions">
     <button id="acceptCallButton" class="call-action call-accept hidden">Accept</button>
     <button id="rejectCallButton" class="call-action call-reject hidden">Reject</button>
@@ -910,6 +982,15 @@ let recorder=null,recordingChunks=[];
 let activeCall=null,callRole=null,peerConnection=null;
 let localAudioStream=null,localVideoStream=null,isVideoCall=false;
 let callPollBusy=false,callSignalCursor=0,pendingIceCandidates=[],offerStarted=false;
+let activeGroupCall = null;
+let groupPeerConnections = new Map();
+let groupLocalStream = null;
+let groupSignalCursor = 0;
+let groupCallPollBusy = false;
+let groupOfferStarted = new Set();
+let groupPendingIceCandidates = new Map();
+let groupCallPollTimer = null;
+
 let conversationsCache=[];
 let searchUsersCache=[];
 
@@ -1089,6 +1170,51 @@ async function finishCall(notify=false){
  activeCall=null;callRole=null;isVideoCall=false;pendingIceCandidates=[];offerStarted=false;
  hideCallPanel();
 }
+
+async function endGroupCall() {
+    if (!activeGroupCall) return;
+    await finishGroupCall(true);
+}
+
+async function finishGroupCall(notify = false) {
+    if (notify && activeGroupCall) {
+        const action = Number(me.id) === Number(
+            activeGroupCall.initiator_id
+        ) ? "end" : "leave";
+
+        try {
+            await api("/api/group-calls/respond", {
+                method: "POST",
+                body: JSON.stringify({
+                    call_id: activeGroupCall.id,
+                    action
+                })
+            });
+        } catch (error) {
+            console.error("Could not end group call:", error);
+        }
+    }
+
+    groupPeerConnections.forEach(connection => {
+        connection.close();
+    });
+    groupPeerConnections.clear();
+
+    if (groupLocalStream) {
+        groupLocalStream.getTracks().forEach(track => track.stop());
+        groupLocalStream = null;
+    }
+
+    groupPendingIceCandidates.clear();
+    groupOfferStarted.clear();
+
+    $("groupVideoGrid").innerHTML = "";
+    $("groupVideoContainer").classList.add("hidden");
+
+    activeGroupCall = null;
+    hideCallPanel();
+}
+
 async function pollCalls(){
  if(callPollBusy||!me)return;
  callPollBusy=true;
@@ -1126,6 +1252,422 @@ async function pollCalls(){
  }catch(error){console.error("Call polling error:",error)}
  finally{callPollBusy=false}
 }
+
+async function sendGroupCallSignal(callId, receiverId, signal) {
+    await api("/api/group-calls/signal", {
+        method: "POST",
+        body: JSON.stringify({
+            call_id: callId,
+            receiver_id: receiverId,
+            signal
+        })
+    });
+}
+
+function createGroupPeerConnection(remoteUserId, username) {
+    const connection = new RTCPeerConnection({
+        iceServers: [
+            { urls: "stun:stun.l.google.com:19302" }
+        ]
+    });
+
+    groupLocalStream.getTracks().forEach(track => {
+        connection.addTrack(track, groupLocalStream);
+    });
+
+    connection.ontrack = event => {
+        addGroupVideoTile(remoteUserId, username, event.streams[0]);
+    };
+
+    connection.onicecandidate = event => {
+        if (event.candidate && activeGroupCall) {
+            sendGroupCallSignal(
+                activeGroupCall.id,
+                remoteUserId,
+                {
+                    type: "candidate",
+                    candidate: event.candidate
+                }
+            ).catch(console.error);
+        }
+    };
+
+    connection.onconnectionstatechange = () => {
+        if (connection.connectionState === "failed") {
+            console.error("Group call connection failed:", remoteUserId);
+        }
+    };
+
+    groupPeerConnections.set(remoteUserId, connection);
+
+    return connection;
+}
+
+function addGroupVideoTile(userId, username, stream) {
+    const grid = $("groupVideoGrid");
+    const tileId = "group-video-" + Number(userId);
+
+    let tile = document.getElementById(tileId);
+
+    if (!tile) {
+        tile = document.createElement("div");
+        tile.id = tileId;
+        tile.className = "group-video-tile";
+
+        const video = document.createElement("video");
+        video.autoplay = true;
+        video.playsInline = true;
+
+        const name = document.createElement("div");
+        name.className = "group-video-name";
+        name.textContent = username || "Participant";
+
+        tile.append(video, name);
+        grid.appendChild(tile);
+    }
+
+    const video = tile.querySelector("video");
+    video.srcObject = stream;
+    video.play().catch(console.error);
+}
+
+async function handleGroupCallSignal(item) {
+    if (!activeGroupCall || Number(item.call_id) !== Number(activeGroupCall.id)) {
+        return;
+    }
+
+    const senderId = Number(item.sender_id);
+    const signal = item.signal;
+
+    if (!signal || !senderId) return;
+
+    let connection = groupPeerConnections.get(senderId);
+
+    if (signal.type === "offer") {
+        if (!connection) {
+            connection = createGroupPeerConnection(senderId, "Participant");
+        }
+
+        await connection.setRemoteDescription(
+            new RTCSessionDescription(signal)
+        );
+
+        const pending = groupPendingIceCandidates.get(senderId) || [];
+
+        for (const candidate of pending) {
+            await connection.addIceCandidate(
+                new RTCIceCandidate(candidate)
+            );
+        }
+
+        groupPendingIceCandidates.delete(senderId);
+
+        const answer = await connection.createAnswer();
+        await connection.setLocalDescription(answer);
+
+        await sendGroupCallSignal(
+            activeGroupCall.id,
+            senderId,
+            { type: "answer", sdp: answer.sdp }
+        );
+
+    } else if (signal.type === "answer" && connection) {
+        if (!connection.remoteDescription) {
+            await connection.setRemoteDescription(
+                new RTCSessionDescription(signal)
+            );
+
+            const pending = groupPendingIceCandidates.get(senderId) || [];
+
+            for (const candidate of pending) {
+                await connection.addIceCandidate(
+                    new RTCIceCandidate(candidate)
+                );
+            }
+
+            groupPendingIceCandidates.delete(senderId);
+        }
+
+        } else if (signal.type === "candidate" && signal.candidate) {
+        if (!connection) {
+            const pending = groupPendingIceCandidates.get(senderId) || [];
+            pending.push(signal.candidate);
+            groupPendingIceCandidates.set(senderId, pending);
+            return;
+        }
+
+        if (!connection.remoteDescription) {
+            const pending = groupPendingIceCandidates.get(senderId) || [];
+            pending.push(signal.candidate);
+            groupPendingIceCandidates.set(senderId, pending);
+        } else {
+            await connection.addIceCandidate(
+                new RTCIceCandidate(signal.candidate)
+            );
+        }
+    }
+}
+
+async function acceptGroupCall() {
+    if (!activeGroupCall) return;
+
+    $("acceptCallButton").disabled = true;
+    $("rejectCallButton").disabled = true;
+
+    try {
+        groupLocalStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: {
+                facingMode: "user",
+                width: { ideal: 640 },
+                height: { ideal: 480 }
+            }
+        });
+
+        await api("/api/group-calls/respond", {
+            method: "POST",
+            body: JSON.stringify({
+                call_id: activeGroupCall.id,
+                action: "accept"
+            })
+        });
+
+        $("videoContainer").classList.add("hidden");
+        $("groupVideoContainer").classList.remove("hidden");
+
+        addGroupVideoTile(me.id, "You", groupLocalStream);
+
+        const localVideo = $("groupVideoGrid").lastElementChild.querySelector("video");
+        localVideo.muted = true;
+
+        setCallButtons("active");
+        $("callStatus").textContent = "Joining group video call...";
+
+        const participants = activeGroupCall.participants || [];
+
+        for (const participant of participants) {
+            const userId = Number(participant.user_id);
+
+            if (userId === Number(me.id) || participant.status !== "joined") {
+                continue;
+            }
+
+            const connection = createGroupPeerConnection(userId, "Participant");
+            const offer = await connection.createOffer();
+
+            await connection.setLocalDescription(offer);
+
+            await sendGroupCallSignal(
+                activeGroupCall.id,
+                userId,
+                { type: "offer", sdp: offer.sdp }
+                  );
+              }
+
+        $("callStatus").textContent = "Group video call connected";
+    } catch (error) {
+        console.error(error);
+
+        if (groupLocalStream) {
+            groupLocalStream.getTracks().forEach(track => track.stop());
+            groupLocalStream = null;
+        }
+
+        groupPeerConnections.forEach(connection => connection.close());
+        groupPeerConnections.clear();
+        groupPendingIceCandidates.clear();
+        groupOfferStarted.clear();
+
+        $("groupVideoGrid").innerHTML = "";
+        $("groupVideoContainer").classList.add("hidden");
+
+        alert("Could not join group call: " + error.message);
+    } finally {
+        $("acceptCallButton").disabled = false;
+        $("rejectCallButton").disabled = false;
+    }
+}
+
+async function rejectGroupCall() {
+    if (!activeGroupCall) return;
+
+    try {
+        await api("/api/group-calls/respond", {
+            method: "POST",
+            body: JSON.stringify({
+                call_id: activeGroupCall.id,
+                action: "reject"
+            })
+        });
+    } catch (error) {
+        console.error(error);
+    }
+
+    activeGroupCall = null;
+    hideCallPanel();
+}
+
+async function pollGroupCalls() {
+    if (groupCallPollBusy || !me) return;
+
+    groupCallPollBusy = true;
+
+    try {
+        const data = await api(
+            "/api/group-calls/poll?after=" + groupSignalCursor
+        );
+
+        const calls = data.calls || [];
+        const signals = data.signals || [];
+
+        if (Number.isInteger(data.next_signal_id)) {
+            groupSignalCursor = data.next_signal_id;
+        }
+
+        if (activeGroupCall) {
+            const current = calls.find(
+                call => Number(call.id) === Number(activeGroupCall.id)
+            );
+
+            if (!current || current.status !== "active") {
+                await finishGroupCall(false);
+            } else {
+                activeGroupCall = current;
+            }
+        }
+
+        if (!activeGroupCall) {
+            const incoming = calls.find(call =>
+                call.status === "active" &&
+                (call.participants || []).some(participant =>
+                    Number(participant.user_id) === Number(me.id) &&
+                    participant.status === "invited"
+                )
+            );
+
+            if (incoming) {
+                activeGroupCall = incoming;
+
+                showCallPanel(
+                    "Group video call",
+                    "You have a group call invitation"
+                );
+
+                setCallButtons("incoming");
+            }
+        }
+
+        if (activeGroupCall && groupLocalStream) {
+            for (const participant of activeGroupCall.participants || []) {
+                const userId = Number(participant.user_id);
+
+                if (
+                    participant.status !== "joined" ||
+                    userId === Number(me.id) ||
+                    Number(me.id) > userId ||
+                    groupPeerConnections.has(userId) ||
+                    groupOfferStarted.has(userId)
+                ) {
+                    continue;
+                }
+
+                groupOfferStarted.add(userId);
+
+                try {
+                    const connection = createGroupPeerConnection(
+                        userId,
+                        "Participant"
+                    );
+
+                    const offer = await connection.createOffer();
+                    await connection.setLocalDescription(offer);
+
+                    await sendGroupCallSignal(
+                        activeGroupCall.id,
+                        userId,
+                        { type: "offer", sdp: offer.sdp }
+                    );
+                } catch (error) {
+                    groupOfferStarted.delete(userId);
+                    console.error("Could not connect participant:", error);
+                }
+            }
+        }
+
+        for (const signal of signals) {
+            try {
+                await handleGroupCallSignal(signal);
+            } catch (error) {
+                console.error("Group call signal error:", error);
+            }
+        }
+
+    } catch (error) {
+        console.error("Group call polling error:", error);
+    } finally {
+        groupCallPollBusy = false;
+    }
+}
+
+async function startGroupCall() {
+    if (currentConversation === null || !currentConversationInfo?.is_group) {
+        alert("Open a group conversation first.");
+        return;
+    }
+
+    if (activeCall || activeGroupCall) {
+        alert("You already have a call in progress.");
+        return;
+    }
+
+    try {
+        groupLocalStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: {
+                facingMode: "user",
+                width: { ideal: 640 },
+                height: { ideal: 480 }
+            }
+        });
+
+        const data = await api("/api/group-calls/start", {
+            method: "POST",
+            body: JSON.stringify({
+                conversation_id: currentConversation
+            })
+        });
+
+        activeGroupCall = {
+        id: data.call_id,
+        conversation_id: currentConversation,
+        initiator_id: me.id,
+        status: "active",
+        participants: [
+          { user_id: me.id, status: "joined" }
+            ]
+         };
+
+        $("videoContainer").classList.add("hidden");
+        $("groupVideoContainer").classList.remove("hidden");
+
+        addGroupVideoTile(me.id, "You", groupLocalStream);
+
+        const localVideo = $("groupVideoGrid").lastElementChild.querySelector("video");
+        localVideo.muted = true;
+
+        showCallPanel("Group video call", "Waiting for participants...");
+        setCallButtons("active");
+
+    } catch (error) {
+        if (groupLocalStream) {
+            groupLocalStream.getTracks().forEach(track => track.stop());
+            groupLocalStream = null;
+        }
+
+        alert("Could not start group call: " + error.message);
+    }
+}
+
 function base64urlToBuffer(value) {
     const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
     const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
@@ -1286,11 +1828,31 @@ $("registerPasskeyButton").addEventListener("click", async () => {
 });
 
 $("callButton").addEventListener("click",()=>startVoiceCall(false));
-$("videoCallButton").addEventListener("click",()=>startVoiceCall(true));
-$("acceptCallButton").addEventListener("click",acceptVoiceCall);
-$("rejectCallButton").addEventListener("click",rejectVoiceCall);
-$("cancelCallButton").addEventListener("click",endVoiceCall);
-$("endCallButton").addEventListener("click",endVoiceCall);
+$("videoCallButton").addEventListener("click", () => {
+    if (currentConversationInfo?.is_group) {
+        startGroupCall();
+    } else {
+        startVoiceCall(true);
+    }
+});
+$("acceptCallButton").addEventListener("click", () => {
+    if (activeGroupCall) acceptGroupCall();
+    else acceptVoiceCall();
+});
+
+$("rejectCallButton").addEventListener("click", () => {
+    if (activeGroupCall) rejectGroupCall();
+    else rejectVoiceCall();
+});
+$("cancelCallButton").addEventListener("click", () => {
+    if (activeGroupCall) endGroupCall();
+    else endVoiceCall();
+});
+
+$("endCallButton").addEventListener("click", () => {
+    if (activeGroupCall) endGroupCall();
+    else endVoiceCall();
+});
 
 function showApp(){$("authScreen").classList.add("hidden");$("app").classList.remove("hidden")}
 $("profileButton").addEventListener("click", async () => {
@@ -1396,7 +1958,12 @@ async function startApp(){
   me=data.user;$("myUsername").textContent=me.username;showApp();
   await loadConversations();
   clearInterval(pollTimer);clearInterval(presenceTimer);clearInterval(callPollTimer);
-  callPollTimer=setInterval(pollCalls,1000);await pollCalls();
+callPollTimer=setInterval(pollCalls,1000);
+ await pollCalls();
+
+clearInterval(groupCallPollTimer);
+groupCallPollTimer = setInterval(pollGroupCalls, 1000);
+await pollGroupCalls();
   pollTimer=setInterval(async()=>{
    if(currentConversation!==null){await pollMessages();await loadPresence()}
   },2500);
@@ -1547,11 +2114,16 @@ async function openConversation(id,info=null){
  currentOtherUser=currentConversationInfo.is_group?null:{
   id:currentConversationInfo.other_id,username:currentConversationInfo.other_username
  };
- const canCall=!currentConversationInfo.is_group&&Number(currentConversationInfo.member_count||2)===2;
- $("callButton").disabled=!canCall;$("videoCallButton").disabled=!canCall;
- lastMessageId=0;replyTo=null;$("replyBar").classList.add("hidden");$("messages").innerHTML="";
- const title=conversationTitle(currentConversationInfo);
- $("chatTitle").textContent = title;
+const isGroup = Boolean(currentConversationInfo.is_group);
+const canCall = !isGroup && Number(currentConversationInfo.member_count || 2) === 2;
+
+$("callButton").disabled = !canCall;
+$("videoCallButton").disabled = !(canCall || isGroup);
+$("videoCallButton").title = isGroup ? "Group video call" : "Video call";
+
+lastMessageId=0;replyTo=null;$("replyBar").classList.add("hidden");$("messages").innerHTML="";
+const title=conversationTitle(currentConversationInfo);
+$("chatTitle").textContent = title;
 
 const chatAvatar = $("chatAvatar");
 const fallbackChatAvatar = (title || "N")[0].toUpperCase();
@@ -1761,6 +2333,7 @@ element.appendChild(meta);
   const button=document.createElement("button");button.textContent=label;button.onclick=handler;actions.appendChild(button);
  };
  addButton("Reply",()=>setReply(message));
+ addButton("Copy",()=>copyMessage(message));
  addButton("👍",()=>react(message.id,"👍"));
  addButton("Forward",()=>forwardMessage(message));
  addButton("Hide for me",()=>hideMessage(message.id));
@@ -1768,6 +2341,12 @@ element.appendChild(meta);
   message.is_pinned ? "Unpin" : "Pin",
   () => togglePinMessage(message)
 );
+
+addButton(
+  message.is_starred ? "Unstar" : "Star",
+  () => toggleStarMessage(message)
+);
+
  if(mine&&!message.file_id&&message.message!=="This message was deleted")addButton("Edit",()=>editMessage(message));
  if(mine)addButton("Delete everyone",()=>deleteEveryone(message.id));
  element.appendChild(actions);
@@ -1824,6 +2403,28 @@ async function hideMessage(id){
  try{await api("/api/messages/hide",{method:"POST",body:JSON.stringify({message_id:id})});await loadMessages()}
  catch(error){alert(error.message)}
 }
+
+async function copyMessage(message) {
+    try {
+        await navigator.clipboard.writeText(message.message || "");
+        alert("Message copied successfully");
+    } catch (error) {
+        alert("Unable to copy message");
+    }
+}
+
+function togglePassword(inputId, button) {
+    const input = document.getElementById(inputId);
+
+    if (input.type === "password") {
+        input.type = "text";
+        button.textContent = "🙈";
+    } else {
+        input.type = "password";
+        button.textContent = "👁";
+    }
+}
+
 async function togglePinMessage(message) {
     try {
         const endpoint = message.is_pinned
@@ -1840,6 +2441,24 @@ async function togglePinMessage(message) {
         alert(error.message);
     }
 }
+
+async function toggleStarMessage(message) {
+    try {
+        const endpoint = message.is_starred
+            ? "/api/messages/unstar"
+            : "/api/messages/star";
+
+        await api(endpoint, {
+            method: "POST",
+            body: JSON.stringify({ message_id: message.id })
+        });
+
+        await loadMessages();
+    } catch (error) {
+        alert(error.message);
+    }
+}
+
 async function deleteEveryone(id){
  if(!confirm("Delete this message for everyone?"))return;
  try{await api("/api/messages/delete-everyone",{method:"POST",body:JSON.stringify({message_id:id})});await loadMessages()}
